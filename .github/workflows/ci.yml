@@ -10,7 +10,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libdbus-1-dev libseccomp-dev libsystemd-dev pkg-config protobuf-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            build-essential \
+            libdbus-1-dev \
+            libelf-dev \
+            libseccomp-dev \
+            libsystemd-dev \
+            pkg-config \
+            protobuf-compiler \
+            zlib1g-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
