@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/arca-cli",
+    "crates/arca-core",
+    "crates/arca-runtime",
+    "crates/arca-test-support",
+]
+default-members = ["crates/arca-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+libcontainer = { git = "https://github.com/youki-dev/youki.git", rev = "4b4af1efe9feafcc1ffcc4a9b709ae909719bf01" }
+thiserror = "2.0"
+
+arca-core = { path = "crates/arca-core" }
+arca-runtime = { path = "crates/arca-runtime" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"

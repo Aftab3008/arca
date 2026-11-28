@@ -1,0 +1,11 @@
+[package]
+name = "arca-test-support"
+description = "Shared fixtures and helpers for Arca integration tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true

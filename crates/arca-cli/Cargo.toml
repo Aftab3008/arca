@@ -1,0 +1,19 @@
+[package]
+name = "arca-cli"
+description = "Command-line interface for the Arca container engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "arca"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arca-core.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true

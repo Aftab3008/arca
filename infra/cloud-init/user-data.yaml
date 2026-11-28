@@ -1,0 +1,114 @@
+#cloud-config
+hostname: arca-dev
+manage_etc_hosts: true
+preserve_hostname: false
+
+users:
+  - name: arca
+    gecos: Arca Developer
+    uid: 1000
+    groups: [adm, sudo, systemd-journal]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsdH1atFZKNbTgdTIacCPR9R2uj8f73Rn5jzIQg89RB shaikaftab005@gmail.com
+
+package_update: true
+package_upgrade: false
+packages:
+  - openssh-server
+  - qemu-guest-agent
+  - build-essential
+  - pkg-config
+  - clang
+  - libclang-dev
+  - llvm-dev
+  - cmake
+  - git
+  - curl
+  - ca-certificates
+  - libseccomp-dev
+  - libsystemd-dev
+  - libdbus-1-dev
+  - libelf-dev
+  - libssl-dev
+  - zlib1g-dev
+  - protobuf-compiler
+  - uidmap
+  - fuse-overlayfs
+  - passt
+  - slirp4netns
+  - nftables
+  - iptables
+  - iproute2
+  - apparmor-utils
+  - attr
+  - acl
+  - xfsprogs
+  - btrfs-progs
+  - jq
+  - strace
+  - lsof
+  - tree
+  - rsync
+  - unzip
+  - podman
+  - skopeo
+  - umoci
+  - sqlite3
+  - libsqlite3-dev
+
+write_files:
+  - path: /etc/profile.d/arca.sh
+    owner: root:root
+    permissions: "0644"
+    content: |
+      export ARCA_DATA_ROOT="$HOME/.local/share/arca"
+      export ARCA_STATE_ROOT="$HOME/.local/state/arca"
+      export ARCA_TEST_ROOT="$HOME/arca-test-data"
+  - path: /etc/environment
+    owner: root:root
+    permissions: "0644"
+    content: |
+      PATH="/home/arca/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+      ARCA_DATA_ROOT="/home/arca/.local/share/arca"
+      ARCA_STATE_ROOT="/home/arca/.local/state/arca"
+      ARCA_TEST_ROOT="/home/arca/arca-test-data"
+  - path: /etc/sysctl.d/99-arca-dev.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      kernel.unprivileged_userns_clone=1
+      kernel.apparmor_restrict_unprivileged_userns=0
+
+runcmd:
+  - [systemctl, enable, --now, ssh]
+  - [systemctl, enable, --now, qemu-guest-agent]
+  - [mkdir, -p, /home/arca/src/arca]
+  - [mkdir, -p, /home/arca/.local/share/arca]
+  - [mkdir, -p, /home/arca/.local/state/arca]
+  - [mkdir, -p, /home/arca/arca-test-data]
+  - [chown, -R, "arca:arca", /home/arca]
+  - [
+      usermod,
+      --add-subuids,
+      "100000-165535",
+      --add-subgids,
+      "100000-165535",
+      arca,
+    ]
+  - [loginctl, enable-linger, arca]
+  - [sysctl, --system]
+  - [
+      sudo,
+      -u,
+      arca,
+      env,
+      "HOME=/home/arca",
+      bash,
+      -lc,
+      "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component rustfmt,clippy",
+    ]
+
+final_message: "Arca development VM provisioning complete after $UPTIME seconds"
