@@ -15,9 +15,8 @@ rust-version = "1.85"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
-libcontainer = { git = "https://github.com/youki-dev/youki.git", rev = "4b4af1efe9feafcc1ffcc4a9b709ae909719bf01" }
+libcontainer = "=0.8.0"
 thiserror = "2.0"
 
 arca-core = { path = "crates/arca-core" }

@@ -10,8 +10,5 @@ license.workspace = true
 libcontainer.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
-anyhow.workspace = true
-
 [lints]
 workspace = true

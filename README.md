@@ -62,19 +62,19 @@ Only `arca-runtime` may depend directly on `libcontainer`. Runnable examples are
 
 ### youki `libcontainer` references
 
-Arca pins youki commit [`4b4af1e…`](https://github.com/youki-dev/youki/commit/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01). The pinned source is authoritative; docs.rs documents the published `0.8.0` crate and is a convenient API index but can differ from a Git dependency.
+Arca uses the published `libcontainer` crate and pins the dependency exactly to `0.8.0`. Cargo will not select another version until the workspace manifest is explicitly updated.
 
-| API area                      | Online documentation                                                                                                 | Pinned source/reference                                                                                                                                                                                                                                                       |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Complete crate/module index   | [`libcontainer` Rustdoc](https://docs.rs/libcontainer/0.8.0/libcontainer/)                                           | [Pinned crate](https://github.com/youki-dev/youki/tree/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer)                                                                                                                                                          |
-| Container lifecycle and state | [`container`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/)                                            | [Pinned container module](https://github.com/youki-dev/youki/tree/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer/src/container)                                                                                                                                 |
-| Container construction        | [`ContainerBuilder`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/builder/struct.ContainerBuilder.html) | [Pinned builder](https://github.com/youki-dev/youki/blob/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer/src/container/builder.rs)                                                                                                                               |
-| Linux syscall abstraction     | [`syscall`](https://docs.rs/libcontainer/0.8.0/libcontainer/syscall/)                                                | [Pinned syscall module](https://github.com/youki-dev/youki/tree/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer/src/syscall)                                                                                                                                     |
-| Workload execution            | [`workload`](https://docs.rs/libcontainer/0.8.0/libcontainer/workload/)                                              | [Pinned workload module](https://github.com/youki-dev/youki/tree/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer/src/workload)                                                                                                                                   |
-| Namespace setup               | [`namespaces`](https://docs.rs/libcontainer/0.8.0/libcontainer/namespaces/)                                          | [Pinned namespace module](https://github.com/youki-dev/youki/tree/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer/src/namespaces)                                                                                                                                |
-| OCI lifecycle usage           | —                                                                                                                    | [Official pinned example](https://github.com/youki-dev/youki/blob/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/libcontainer/examples/run.rs), [youki commands](https://github.com/youki-dev/youki/tree/4b4af1efe9feafcc1ffcc4a9b709ae909719bf01/crates/youki/src/commands) |
+| API area                      | Versioned documentation                                                                                              |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Complete crate/module index   | [`libcontainer` 0.8.0](https://docs.rs/libcontainer/0.8.0/libcontainer/)                                             |
+| Container lifecycle and state | [`container`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/)                                            |
+| Container ID validation       | [`validate_id`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/fn.validate_id.html)                       |
+| Container construction        | [`ContainerBuilder`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/builder/struct.ContainerBuilder.html) |
+| Linux syscall abstraction     | [`syscall`](https://docs.rs/libcontainer/0.8.0/libcontainer/syscall/)                                                |
+| Workload execution            | [`workload`](https://docs.rs/libcontainer/0.8.0/libcontainer/workload/)                                              |
+| Namespace setup               | [`namespaces`](https://docs.rs/libcontainer/0.8.0/libcontainer/namespaces/)                                          |
 
-Generate browsable Rustdoc for the exact pinned dependency locally with:
+Generate browsable Rustdoc for the exact dependency locally with:
 
 ```bash
 cargo doc -p libcontainer --open
@@ -123,7 +123,7 @@ Destructive integration tests must use `/home/arca/arca-test-data` or set `ARCA_
 
 ## Design constraints
 
-- The youki revision is pinned; upgrades are explicit changes.
+- The `libcontainer` version is pinned exactly; upgrades are explicit, tested changes.
 - SQLite metadata is reconciled with real processes, cgroups, mounts, networks, helpers, and runtime state.
 - Multi-resource operations use a durable recovery journal.
 - Rollback is non-destructive by default.

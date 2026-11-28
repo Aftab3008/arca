@@ -1,5 +1,4 @@
-use anyhow::Result;
-use arca_core::Engine;
+use arca_core::{Engine, EngineError};
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -15,11 +14,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Display information about this development build.
     Info,
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<(), EngineError> {
     let cli = Cli::parse();
     let engine = Engine::new()?;
 
@@ -27,7 +25,7 @@ fn main() -> Result<()> {
         Command::Info => {
             println!("Arca {}", env!("CARGO_PKG_VERSION"));
             println!("runtime root: {}", engine.runtime_root().display());
-            println!("youki revision: {}", engine.youki_revision());
+            println!("libcontainer version: {}", engine.libcontainer_version());
         }
     }
 

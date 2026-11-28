@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const YOUKI_REVISION: &str = "4b4af1efe9feafcc1ffcc4a9b709ae909719bf01";
+pub const LIBCONTAINER_VERSION: &str = "0.8.0";
 
 #[derive(Debug)]
 pub struct Runtime {
@@ -21,6 +21,23 @@ impl Runtime {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.config.root
+    }
+
+    /// Validates a container ID using the same rules as `libcontainer`.
+    ///
+    /// Valid IDs are non-empty and contain only ASCII letters, digits, `_`,
+    /// `+`, `-`, or `.`. The special path components `.` and `..` are rejected.
+    /// This is syntactic validation only; it does not reserve the ID or check
+    /// whether a container with that ID already exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the ID cannot safely identify runtime state.
+    pub fn validate_container_id(container_id: &str) -> Result<(), InvalidContainerId> {
+        libcontainer::container::validate_id(container_id).map_err(|error| InvalidContainerId {
+            container_id: container_id.to_owned(),
+            reason: error.to_string(),
+        })
     }
 }
 
@@ -62,6 +79,9 @@ pub enum RuntimeConfigError {
     RuntimeDirectoryUnavailable,
 }
 
-// Keep the dependency private to this adapter crate. Concrete libcontainer
-// calls will be introduced by the run-bundle milestone.
-use libcontainer as _;
+#[derive(Debug, thiserror::Error)]
+#[error("invalid container ID {container_id:?}: {reason}")]
+pub struct InvalidContainerId {
+    container_id: String,
+    reason: String,
+}

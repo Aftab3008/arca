@@ -3,7 +3,6 @@
 //! Higher-level clients depend on this crate rather than on youki directly.
 
 use std::path::Path;
-
 use arca_runtime::{Runtime, RuntimeConfig};
 
 #[derive(Debug)]
@@ -30,13 +29,13 @@ impl Engine {
     }
 
     #[must_use]
-    pub const fn youki_revision(&self) -> &'static str {
-        arca_runtime::YOUKI_REVISION
+    pub const fn libcontainer_version(&self) -> &'static str {
+        arca_runtime::LIBCONTAINER_VERSION
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    #[error(transparent)]
+    #[error("runtime configuration failed: {0}")]
     RuntimeConfiguration(#[from] arca_runtime::RuntimeConfigError),
 }

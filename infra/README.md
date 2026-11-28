@@ -14,8 +14,8 @@ Arca is developed and executed inside a headless Ubuntu VM. Zed runs on the host
 - Arca state: `/home/arca/.local/state/arca`
 - Integration-test storage: `/home/arca/arca-test-data`
 - Clean snapshot: `clean-dev-environment`
-- Youki reference checkout: `/home/arca/src/youki`
-- Validated youki revision: `4b4af1efe9feafcc1ffcc4a9b709ae909719bf01`
+- Optional youki reference checkout: `/home/arca/src/youki`
+- Validated `libcontainer` version: `0.8.0`
 
 The cloud-init source is in `infra/cloud-init/`. It contains a public SSH key, not a private key.
 
