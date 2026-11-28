@@ -2,8 +2,8 @@
 //!
 //! Higher-level clients depend on this crate rather than on youki directly.
 
-use std::path::Path;
 use arca_runtime::{Runtime, RuntimeConfig};
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct Engine {
