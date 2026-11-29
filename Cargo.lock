@@ -102,11 +102,11 @@ name = "arca-monitor"
 version = "0.1.0"
 dependencies = [
  "arca-runtime",
- "arca-test-support",
  "clap",
  "nix 0.31.4",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

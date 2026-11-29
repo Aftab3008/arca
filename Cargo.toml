@@ -29,7 +29,6 @@ thiserror = "2.0"
 
 arca-core = { path = "crates/arca-core" }
 arca-runtime = { path = "crates/arca-runtime" }
-arca-test-support = { path = "crates/arca-test-support" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
