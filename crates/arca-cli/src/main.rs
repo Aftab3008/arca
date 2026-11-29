@@ -1,4 +1,4 @@
-use arca_core::{Engine, EngineError};
+use arca_core::{Engine, EngineError, ImageReference, ImageReferenceError};
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -15,9 +15,14 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Info,
+    /// Pulls an image from a container registry.
+    Pull {
+        /// Registry image reference, for example docker.io/library/alpine:latest.
+        image: String,
+    },
 }
 
-fn main() -> Result<(), EngineError> {
+fn main() -> Result<(), CliError> {
     let cli = Cli::parse();
     let engine = Engine::new()?;
 
@@ -27,7 +32,22 @@ fn main() -> Result<(), EngineError> {
             println!("runtime root: {}", engine.runtime_root().display());
             println!("libcontainer version: {}", engine.libcontainer_version());
         }
+        Command::Pull { image } => {
+            let image = ImageReference::parse(image)?;
+            let stored = engine.pull_image(&image)?;
+            println!("pulled {}", stored.reference().as_str());
+            println!("digest: {}", stored.manifest_digest());
+        }
     }
 
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error(transparent)]
+    ImageReference(#[from] ImageReferenceError),
+
+    #[error(transparent)]
+    Engine(#[from] EngineError),
 }

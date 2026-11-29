@@ -8,6 +8,10 @@ license.workspace = true
 
 [dependencies]
 arca-runtime.workspace = true
+hex.workspace = true
+oci-spec.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 
 [lints]

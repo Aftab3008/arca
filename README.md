@@ -16,7 +16,10 @@ arca/
 │   ├── arca-cli/
 │   │   └── src/main.rs                 `arca` command-line entry point
 │   ├── arca-core/
-│   │   └── src/lib.rs                  Engine orchestration and domain boundary
+│   │   ├── src/lib.rs                  Public domain API boundary
+│   │   ├── src/engine/                 Engine operation orchestration
+│   │   ├── src/paths/                  XDG and storage path policy
+│   │   └── src/image/                  Pulling, OCI validation, and content store
 │   ├── arca-monitor/
 │   │   ├── src/lib.rs                  Durable monitor exit-state records
 │   │   └── src/main.rs                 Per-container lifecycle supervisor
@@ -55,7 +58,7 @@ arca-cli -> arca-core -> arca-monitor -> arca-runtime -> youki libcontainer
 | Module              | Purpose                                                  | Documentation                                                                                                                                 |
 | ------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `arca-cli`          | User-facing command-line interface                       | [`crates/arca-cli/src/main.rs`](crates/arca-cli/src/main.rs), [`clap` docs](https://docs.rs/clap/4.5/clap/)                                   |
-| `arca-core`         | Engine orchestration and Arca-owned domain boundary      | [`crates/arca-core/src/lib.rs`](crates/arca-core/src/lib.rs), [architecture](docs/architecture/README.md)                                     |
+| `arca-core`         | Engine orchestration and Arca-owned domain boundary      | [`crates/arca-core/README.md`](crates/arca-core/README.md), [architecture](docs/architecture/README.md)                                       |
 | `arca-monitor`      | Per-container lifecycle and exit supervision             | [`crates/arca-monitor/README.md`](crates/arca-monitor/README.md)                                                                              |
 | `arca-runtime`      | Arca-owned adapter around youki                          | [`crates/arca-runtime/src/lib.rs`](crates/arca-runtime/src/lib.rs), [integration ADR](docs/decisions/0001-direct-libcontainer-integration.md) |
 | `arca-test-support` | Shared paths and fixtures for destructive/rootless tests | [`crates/arca-test-support/src/lib.rs`](crates/arca-test-support/src/lib.rs)                                                                  |
@@ -106,6 +109,16 @@ scripts/run-bundle-monitor.sh arca-example /absolute/path/to/bundle
 
 The monitor creates and starts the container through Arca-owned `arca-runtime` APIs, waits for the init process, atomically records its exit result, propagates the workload's shell-compatible exit status, and cleans runtime state. See [`crates/arca-monitor/README.md`](crates/arca-monitor/README.md) for current limitations.
 
+## Pull an image
+
+Pull a registry image into Arca's content-addressed OCI store:
+
+```bash
+cargo run -- pull docker.io/library/alpine:latest
+```
+
+Arca invokes Skopeo without a shell, validates its temporary OCI Image Layout, verifies every imported blob against its SHA-256 filename, deduplicates shared content, atomically updates `images/index.json`, and removes temporary ingest data. Concurrent pulls are not yet serialized; pull locking and durable recovery journaling remain follow-up work.
+
 ## Storage and state layout
 
 Arca separates short-lived runtime files, durable content, and durable operational state according to the [XDG base-directory specification](https://specifications.freedesktop.org/basedir-spec/latest/). These paths must reside on the VM's native Linux filesystem because container root filesystems, OverlayFS, and snapshots require Linux filesystem semantics.
@@ -117,7 +130,7 @@ Arca separates short-lived runtime files, durable content, and durable operation
 | State root            | `$XDG_STATE_HOME/arca`     | `$HOME/.local/state/arca`   |
 | Destructive test root | `$ARCA_TEST_ROOT`          | `/home/arca/arca-test-data` |
 
-The planned layout is:
+The current and planned layout is:
 
 ```text
 /run/user/<uid>/arca/                    Short-lived state; removed after logout or reboot
@@ -127,9 +140,12 @@ The planned layout is:
         └── exit.json                    Atomic monitor exit record
 
 $HOME/.local/share/arca/                 Durable, potentially large content
-├── images/                              Pulled OCI image layouts and content-addressed blobs
-├── bundles/                             Arca-generated OCI bundles and root filesystems
-└── generations/                         Immutable filesystem generations and snapshots
+├── images/
+│   ├── blobs/sha256/                    Shared content-addressed OCI blobs
+│   └── ingest/                          Temporary Skopeo OCI layouts
+├── snapshots/                           Unpacked image and container filesystems
+├── bundles/                             Arca-generated OCI runtime bundles
+└── generations/                         Immutable container filesystem history
 
 $HOME/.local/state/arca/                 Durable operational metadata
 ├── arca.db                              Planned SQLite metadata database
@@ -138,9 +154,11 @@ $HOME/.local/state/arca/                 Durable operational metadata
 
 The directory names below each root describe the intended ownership boundaries and may be refined as their domain types are implemented. In particular:
 
-- `images/` stores registry content in OCI-compatible form; SQLite will index it but will not contain image blobs.
-- `bundles/` stores generated `config.json` files and unpacked root filesystems used to launch containers.
-- `generations/` stores immutable filesystem history independently of transient runtime state.
+- `images/blobs/sha256/` stores immutable manifests, configurations, and compressed layers once by digest so images can share content.
+- `images/ingest/` isolates partial Skopeo pulls as temporary OCI Image Layouts until validation and import complete.
+- `snapshots/` stores unpacked image layers and container filesystem snapshots separately from compressed registry content.
+- `bundles/` stores generated OCI `config.json` files and root filesystem mount points used to launch containers.
+- `generations/` stores immutable container filesystem history independently of transient runtime state.
 - `arca.db` stores queryable metadata, not the sole truth about running processes or Linux resources.
 - `journal/` makes interrupted operations recoverable before SQLite and observed system state are reconciled.
 - The runtime root contains only ephemeral process, monitor, and `libcontainer` state; it is not durable container history.
@@ -163,15 +181,14 @@ Destructive integration tests must use `/home/arca/arca-test-data` or set `ARCA_
 
 ## Near-term milestones
 
-1. Add Arca-owned path and image domain types in `arca-core`: `EnginePaths`, `ImageReference`, `OciImageLayout`, and `OciBundle`.
-2. Wrap Skopeo with `std::process::Command` to copy a registry image into `images/` as an OCI image layout.
-3. Wrap umoci to unpack the selected image into `bundles/`, then generate a non-interactive OCI `config.json` with the requested command.
-4. Integrate monitor launch into `arca-core` and implement a foreground path such as `arca run docker.io/library/alpine:latest echo hello-from-arca`.
-5. Add SQLite metadata only after the image and container domain types stabilize; then add durable operation journaling and startup reconciliation.
-6. Implement immutable filesystem generations, stopped-container snapshots, timeline, non-destructive rollback, branching, and diff.
-7. Add rootless networking and reconcile network resources alongside processes, cgroups, mounts, and helper processes.
-8. Add detached containers, signal forwarding, attach, restart policy, health checks, and the monitor Unix control socket when lifecycle commands need to reach a running monitor.
-9. Add the external API and desktop timeline interface after the engine lifecycle and recovery model are stable.
+1. Add `OciBundle` and wrap umoci to unpack a selected stored image into `snapshots/` and prepare a runtime bundle.
+2. Generate a non-interactive OCI `config.json` with the requested process arguments.
+3. Integrate monitor launch into `arca-core` and implement a foreground path such as `arca run docker.io/library/alpine:latest echo hello-from-arca`.
+4. Add pull locking, SQLite reference metadata, durable operation journaling, garbage collection, and startup reconciliation.
+5. Implement immutable filesystem generations, stopped-container snapshots, timeline, non-destructive rollback, branching, and diff.
+6. Add rootless networking and reconcile network resources alongside processes, cgroups, mounts, and helper processes.
+7. Add detached containers, signal forwarding, attach, restart policy, health checks, and the monitor Unix control socket when lifecycle commands need to reach a running monitor.
+8. Add the external API and desktop timeline interface after the engine lifecycle and recovery model are stable.
 
 ## Design constraints
 

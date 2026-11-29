@@ -17,10 +17,14 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+hex = "0.4"
 libcontainer = "=0.8.0"
 nix = { version = "0.31", features = ["process", "signal"] }
+oci-spec = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.27"
 thiserror = "2.0"
 
 arca-core = { path = "crates/arca-core" }
