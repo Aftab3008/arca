@@ -18,5 +18,4 @@ fn exit_record_is_written_to_container_monitor_directory() {
     let contents = std::fs::read(&path).expect("read exit record");
     let decoded: ExitRecord = serde_json::from_slice(&contents).expect("decode exit record");
     assert_eq!(decoded, record);
-
 }
