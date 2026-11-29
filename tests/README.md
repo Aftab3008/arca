@@ -5,7 +5,7 @@ Ordinary Rust unit and integration tests remain next to their owning crates so
 cross-crate and destructive Linux runtime scenarios.
 
 - `rootless-runtime.sh <bundle>` verifies that unprivileged user namespaces are
-  available and runs the `arca-runtime` lifecycle example with a unique ID.
+  available and runs the bundle under `arca-monitor` with a unique ID.
 
 Runtime scenarios require Linux, cgroup v2, a valid OCI bundle, and storage on a
 local Linux filesystem. Use `/home/arca/arca-test-data` or set `ARCA_TEST_ROOT`;

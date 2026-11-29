@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 libcontainer.workspace = true
+nix.workspace = true
 thiserror.workspace = true
 
 [lints]

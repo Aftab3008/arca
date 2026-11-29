@@ -39,6 +39,120 @@ impl Runtime {
             reason: error.to_string(),
         })
     }
+
+    /// Creates a container in the OCI `created` state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request is invalid, runtime storage cannot be
+    /// prepared, or `libcontainer` cannot create the container.
+    pub fn create_container(
+        &self,
+        request: CreateContainerRequest,
+    ) -> Result<ManagedContainer, RuntimeOperationError> {
+        Self::validate_container_id(&request.container_id)?;
+
+        let config_path = request.bundle.join("config.json");
+        if !config_path.is_file() {
+            return Err(RuntimeOperationError::MissingBundleConfig(config_path));
+        }
+
+        std::fs::create_dir_all(self.root()).map_err(|source| {
+            RuntimeOperationError::CreateRuntimeRoot {
+                path: self.root().to_path_buf(),
+                source,
+            }
+        })?;
+
+        let builder = libcontainer::container::builder::ContainerBuilder::new(
+            request.container_id,
+            libcontainer::syscall::syscall::SyscallType::default(),
+        )
+        .with_root_path(self.root())
+        .map_err(|error| RuntimeOperationError::libcontainer("configure runtime root", error))?
+        .validate_id()
+        .map_err(|error| RuntimeOperationError::libcontainer("validate container ID", error))?;
+
+        let (container, _foreground_pty) = builder
+            .as_init(request.bundle)
+            .with_systemd(request.systemd_cgroup)
+            .with_detach(request.detach)
+            .build()
+            .map_err(|error| RuntimeOperationError::libcontainer("create container", error))?;
+
+        Ok(ManagedContainer { inner: container })
+    }
+}
+
+#[derive(Debug)]
+pub struct CreateContainerRequest {
+    container_id: String,
+    bundle: PathBuf,
+    systemd_cgroup: bool,
+    detach: bool,
+}
+
+impl CreateContainerRequest {
+    #[must_use]
+    pub fn new(container_id: impl Into<String>, bundle: impl Into<PathBuf>) -> Self {
+        Self {
+            container_id: container_id.into(),
+            bundle: bundle.into(),
+            systemd_cgroup: false,
+            detach: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_systemd_cgroup(mut self, enabled: bool) -> Self {
+        self.systemd_cgroup = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_detach(mut self, detach: bool) -> Self {
+        self.detach = detach;
+        self
+    }
+}
+
+#[derive(Debug)]
+pub struct ManagedContainer {
+    inner: libcontainer::container::Container,
+}
+
+impl ManagedContainer {
+    #[must_use]
+    pub fn id(&self) -> &str {
+        self.inner.id()
+    }
+
+    #[must_use]
+    pub fn pid(&self) -> Option<i32> {
+        self.inner.pid().map(nix::unistd::Pid::as_raw)
+    }
+
+    /// Starts the container's configured workload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `libcontainer` cannot start the container.
+    pub fn start(&mut self) -> Result<(), RuntimeOperationError> {
+        self.inner
+            .start()
+            .map_err(|error| RuntimeOperationError::libcontainer("start container", error))
+    }
+
+    /// Deletes runtime state and optionally forces cleanup of a live container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `libcontainer` cannot delete the container.
+    pub fn delete(&mut self, force: bool) -> Result<(), RuntimeOperationError> {
+        self.inner
+            .delete(force)
+            .map_err(|error| RuntimeOperationError::libcontainer("delete container", error))
+    }
 }
 
 #[derive(Debug)]
@@ -84,4 +198,35 @@ pub enum RuntimeConfigError {
 pub struct InvalidContainerId {
     container_id: String,
     reason: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeOperationError {
+    #[error(transparent)]
+    InvalidContainerId(#[from] InvalidContainerId),
+
+    #[error("OCI bundle does not contain {0}")]
+    MissingBundleConfig(PathBuf),
+
+    #[error("failed to create runtime root {path}: {source}")]
+    CreateRuntimeRoot {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("libcontainer failed to {operation}: {reason}")]
+    Libcontainer {
+        operation: &'static str,
+        reason: String,
+    },
+}
+
+impl RuntimeOperationError {
+    fn libcontainer(operation: &'static str, error: impl std::fmt::Display) -> Self {
+        Self::Libcontainer {
+            operation,
+            reason: error.to_string(),
+        }
+    }
 }

@@ -10,6 +10,10 @@ arca-cli
    v
 arca-core
    |
+   | launches one per running container
+   v
+arca-monitor
+   |
    v
 arca-runtime
    |
@@ -18,10 +22,13 @@ youki libcontainer
 ```
 
 - `arca-cli` translates user input into engine operations.
-- `arca-core` owns orchestration, lifecycle state, metadata, snapshots, recovery, and Arca's domain model.
+- `arca-core` owns orchestration, desired/observed state, metadata, snapshots, recovery, and Arca's domain model.
+- `arca-monitor` is the per-container lifecycle owner. Its first milestone creates, starts, waits for, records the exit of, and cleans up one container.
 - `arca-runtime` is the only production crate allowed to depend directly on youki `libcontainer`.
 - `arca-test-support` provides shared fixtures and rootless integration-test helpers.
 - Runnable `libcontainer` examples stay under `arca-runtime`, preserving the runtime integration boundary.
+
+The monitor is not yet integrated into `arca-core`; it is currently runnable as an internal binary against an existing OCI bundle. Future lifecycle commands must communicate with the monitor rather than mutating the same container concurrently.
 
 ## Planned subsystems
 

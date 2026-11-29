@@ -4,7 +4,7 @@
 
 Arca is a daemonless, rootless-first Linux container engine built around youki's `libcontainer`. Its defining feature is filesystem history: stopped-container snapshots, timelines, non-destructive rollback, branching, and logical diffs.
 
-> Arca is in its initial development stage. The workspace and runtime boundary are established; container lifecycle operations are the next milestone.
+> Arca is in its initial development stage. The workspace, runtime boundary, and monitored foreground container lifecycle are established. Image acquisition and Arca-owned OCI bundle preparation are the next milestones.
 
 ## Repository layout
 
@@ -17,6 +17,9 @@ arca/
 │   │   └── src/main.rs                 `arca` command-line entry point
 │   ├── arca-core/
 │   │   └── src/lib.rs                  Engine orchestration and domain boundary
+│   ├── arca-monitor/
+│   │   ├── src/lib.rs                  Durable monitor exit-state records
+│   │   └── src/main.rs                 Per-container lifecycle supervisor
 │   ├── arca-runtime/
 │   │   ├── examples/run_bundle.rs      Direct `libcontainer` lifecycle example
 │   │   ├── src/lib.rs                  Private youki `libcontainer` adapter
@@ -37,13 +40,13 @@ arca/
 └── rust-toolchain.toml                 Rust toolchain selection
 ```
 
-The production dependency direction is:
+The target production control flow is:
 
 ```text
-arca-cli -> arca-core -> arca-runtime -> youki libcontainer
+arca-cli -> arca-core -> arca-monitor -> arca-runtime -> youki libcontainer
 ```
 
-Only `arca-runtime` may depend directly on `libcontainer`. Runnable examples are package targets under `arca-runtime`, so the same integration boundary applies to both production code and reference code.
+`arca-core` prepares resources and launches one monitor per running container. The monitor owns runtime lifecycle mutation and exit collection. Only `arca-runtime` may depend directly on `libcontainer`; neither core nor the monitor exposes upstream runtime types.
 
 ## Module documentation
 
@@ -53,6 +56,7 @@ Only `arca-runtime` may depend directly on `libcontainer`. Runnable examples are
 | ------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `arca-cli`          | User-facing command-line interface                       | [`crates/arca-cli/src/main.rs`](crates/arca-cli/src/main.rs), [`clap` docs](https://docs.rs/clap/4.5/clap/)                                   |
 | `arca-core`         | Engine orchestration and Arca-owned domain boundary      | [`crates/arca-core/src/lib.rs`](crates/arca-core/src/lib.rs), [architecture](docs/architecture/README.md)                                     |
+| `arca-monitor`      | Per-container lifecycle and exit supervision             | [`crates/arca-monitor/README.md`](crates/arca-monitor/README.md)                                                                              |
 | `arca-runtime`      | Arca-owned adapter around youki                          | [`crates/arca-runtime/src/lib.rs`](crates/arca-runtime/src/lib.rs), [integration ADR](docs/decisions/0001-direct-libcontainer-integration.md) |
 | `arca-test-support` | Shared paths and fixtures for destructive/rootless tests | [`crates/arca-test-support/src/lib.rs`](crates/arca-test-support/src/lib.rs)                                                                  |
 | Runtime examples    | Runnable references kept inside the runtime boundary     | [`crates/arca-runtime/examples/run_bundle.rs`](crates/arca-runtime/examples/run_bundle.rs)                                                    |
@@ -94,7 +98,52 @@ The convenience launcher performs basic bundle validation first:
 scripts/run-bundle-example.sh arca-example /absolute/path/to/bundle
 ```
 
-It demonstrates `ContainerBuilder`, creation, `Container::start`, status inspection, and forced cleanup. It deliberately does not implement production supervision or exit-status handling; those behaviors will be added behind Arca-owned APIs in `arca-runtime`.
+The production-oriented path runs the same bundle under `arca-monitor`:
+
+```bash
+scripts/run-bundle-monitor.sh arca-example /absolute/path/to/bundle
+```
+
+The monitor creates and starts the container through Arca-owned `arca-runtime` APIs, waits for the init process, atomically records its exit result, propagates the workload's shell-compatible exit status, and cleans runtime state. See [`crates/arca-monitor/README.md`](crates/arca-monitor/README.md) for current limitations.
+
+## Storage and state layout
+
+Arca separates short-lived runtime files, durable content, and durable operational state according to the [XDG base-directory specification](https://specifications.freedesktop.org/basedir-spec/latest/). These paths must reside on the VM's native Linux filesystem because container root filesystems, OverlayFS, and snapshots require Linux filesystem semantics.
+
+| Purpose               | Environment-based location | Default location            |
+| --------------------- | -------------------------- | --------------------------- |
+| Runtime root          | `$XDG_RUNTIME_DIR/arca`    | `/run/user/<uid>/arca`      |
+| Data root             | `$XDG_DATA_HOME/arca`      | `$HOME/.local/share/arca`   |
+| State root            | `$XDG_STATE_HOME/arca`     | `$HOME/.local/state/arca`   |
+| Destructive test root | `$ARCA_TEST_ROOT`          | `/home/arca/arca-test-data` |
+
+The planned layout is:
+
+```text
+/run/user/<uid>/arca/                    Short-lived state; removed after logout or reboot
+├── <container-id>/                      libcontainer runtime state
+└── monitors/
+    └── <container-id>/
+        └── exit.json                    Atomic monitor exit record
+
+$HOME/.local/share/arca/                 Durable, potentially large content
+├── images/                              Pulled OCI image layouts and content-addressed blobs
+├── bundles/                             Arca-generated OCI bundles and root filesystems
+└── generations/                         Immutable filesystem generations and snapshots
+
+$HOME/.local/state/arca/                 Durable operational metadata
+├── arca.db                              Planned SQLite metadata database
+└── journal/                             Planned durable multi-resource operation journal
+```
+
+The directory names below each root describe the intended ownership boundaries and may be refined as their domain types are implemented. In particular:
+
+- `images/` stores registry content in OCI-compatible form; SQLite will index it but will not contain image blobs.
+- `bundles/` stores generated `config.json` files and unpacked root filesystems used to launch containers.
+- `generations/` stores immutable filesystem history independently of transient runtime state.
+- `arca.db` stores queryable metadata, not the sole truth about running processes or Linux resources.
+- `journal/` makes interrupted operations recoverable before SQLite and observed system state are reconciled.
+- The runtime root contains only ephemeral process, monitor, and `libcontainer` state; it is not durable container history.
 
 ## Development
 
@@ -114,12 +163,15 @@ Destructive integration tests must use `/home/arca/arca-test-data` or set `ARCA_
 
 ## Near-term milestones
 
-1. Translate create, start, wait, state, and delete into Arca-owned APIs in `arca-runtime`.
-2. Implement `arca dev run-bundle <bundle> [command...]`.
-3. Generate OCI configurations and run unpacked images.
-4. Add image transport, persistent state, process supervision, and recovery.
-5. Implement stopped-container snapshot generations, timeline, rollback, branching, and diff.
-6. Add rootless networking, the API, and desktop interface.
+1. Add Arca-owned path and image domain types in `arca-core`: `EnginePaths`, `ImageReference`, `OciImageLayout`, and `OciBundle`.
+2. Wrap Skopeo with `std::process::Command` to copy a registry image into `images/` as an OCI image layout.
+3. Wrap umoci to unpack the selected image into `bundles/`, then generate a non-interactive OCI `config.json` with the requested command.
+4. Integrate monitor launch into `arca-core` and implement a foreground path such as `arca run docker.io/library/alpine:latest echo hello-from-arca`.
+5. Add SQLite metadata only after the image and container domain types stabilize; then add durable operation journaling and startup reconciliation.
+6. Implement immutable filesystem generations, stopped-container snapshots, timeline, non-destructive rollback, branching, and diff.
+7. Add rootless networking and reconcile network resources alongside processes, cgroups, mounts, and helper processes.
+8. Add detached containers, signal forwarding, attach, restart policy, health checks, and the monitor Unix control socket when lifecycle commands need to reach a running monitor.
+9. Add the external API and desktop timeline interface after the engine lifecycle and recovery model are stable.
 
 ## Design constraints
 

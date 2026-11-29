@@ -20,4 +20,4 @@ fi
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 container_id="arca-rootless-test-$$"
 
-"$repo_root/scripts/run-bundle-example.sh" "$container_id" "$bundle"
+"$repo_root/scripts/run-bundle-monitor.sh" "$container_id" "$bundle"

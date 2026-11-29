@@ -93,10 +93,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "arca-monitor"
+version = "0.1.0"
+dependencies = [
+ "arca-runtime",
+ "arca-test-support",
+ "clap",
+ "nix 0.31.4",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "arca-runtime"
 version = "0.1.0"
 dependencies = [
  "libcontainer",
+ "nix 0.31.4",
  "thiserror 2.0.21",
 ]
 
