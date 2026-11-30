@@ -11,7 +11,8 @@ Arca is a daemonless, rootless-first Linux container engine built around youki's
 ```text
 arca/
 ├── .github/
-│   └── workflows/ci.yml                Formatting, lint, build, and test checks
+│   └── workflows/
+│       └── ci-cd.yml                    Validation, packages, and GitHub releases
 ├── crates/
 │   ├── arca-cli/
 │   │   └── src/main.rs                 `arca` command-line entry point
@@ -39,6 +40,7 @@ arca/
 │   ├── README.md                       Development VM and recovery guide
 │   └── cloud-init/                     VM provisioning configuration
 ├── Cargo.toml                          Workspace and pinned dependencies
+├── nfpm.yaml                           Debian and RPM package metadata
 ├── LICENSE                             Apache License 2.0
 └── rust-toolchain.toml                 Rust toolchain selection
 ```
@@ -162,6 +164,47 @@ The directory names below each root describe the intended ownership boundaries a
 - `arca.db` stores queryable metadata, not the sole truth about running processes or Linux resources.
 - `journal/` makes interrupted operations recoverable before SQLite and observed system state are reconciled.
 - The runtime root contains only ephemeral process, monitor, and `libcontainer` state; it is not durable container history.
+
+## Packages and releases
+
+The unified [`CI/CD`](.github/workflows/ci-cd.yml) GitHub Actions workflow enforces this dependency chain:
+
+```text
+validate ──> package amd64 ──┐
+         └─> package arm64 ──┴─> release (version tags only)
+```
+
+The `package` matrix declares `needs: validate`, so no package build starts unless formatting, Clippy, and the complete workspace test suite all pass. The `release` job declares `needs: package`, so GitHub publishes nothing unless both architectures successfully produce and inspect their Debian and RPM packages.
+
+| Trigger                        | Validation | Packages                                        | GitHub Release |
+| ------------------------------ | ---------- | ----------------------------------------------- | -------------- |
+| Pull request targeting `main`  | Yes        | No                                              | No             |
+| Push to `main`                 | Yes        | Yes; retained as workflow artifacts for 14 days | No             |
+| Manual `workflow_dispatch` run | Yes        | Yes; retained as workflow artifacts for 14 days | No             |
+| Tag matching `v*`              | Yes        | Yes                                             | Yes            |
+
+The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, uses [nFPM](https://nfpm.goreleaser.com/) with [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it. Native runners avoid fragile cross-linking around Arca's `libseccomp` integration.
+
+To publish version `0.1.1`, first merge or push the version bump to `main`, then create the exact matching tag:
+
+```bash
+git tag v0.1.1
+git push origin main v0.1.1
+```
+
+For tag builds, the validation gate verifies that the tagged commit belongs to `main` and that the tag equals `v` plus the Cargo package version. For example, `v0.1.2` is rejected while `Cargo.toml` still reports `0.1.1`. Non-release package builds can be started from **Actions → CI/CD → Run workflow**.
+
+To enforce CI before merging, configure a GitHub ruleset or branch-protection rule for `main` that requires pull requests and the **Validate** status check. The workflow defines the check, while the repository rule prevents maintainers from merging around it.
+
+Package runtime dependencies include Skopeo for image acquisition and the native libraries observed in the release binaries. To create packages locally after installing nFPM:
+
+```bash
+cargo build --release --locked -p arca-cli -p arca-monitor
+ARCA_VERSION=0.1.1 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager deb --target dist/
+ARCA_VERSION=0.1.1 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager rpm --target dist/
+```
+
+Use `ARCA_PACKAGE_ARCH=arm64` on an ARM64 host.
 
 ## Development
 

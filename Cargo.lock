@@ -78,7 +78,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arca-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arca-core",
  "clap",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "arca-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arca-runtime",
  "hex",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "arca-monitor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arca-runtime",
  "clap",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "arca-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libcontainer",
  "nix 0.31.4",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "arca-test-support"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "autocfg"

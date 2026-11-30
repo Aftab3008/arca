@@ -1,0 +1,176 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-cd-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            build-essential \
+            libdbus-1-dev \
+            libelf-dev \
+            libseccomp-dev \
+            libsystemd-dev \
+            pkg-config \
+            protobuf-compiler \
+            zlib1g-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+
+      - name: Verify release source and version
+        if: github.ref_type == 'tag'
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          version="$(cargo metadata --locked --no-deps --format-version 1 | jq --raw-output '.packages[] | select(.name == "arca-cli") | .version')"
+          test "${GITHUB_REF_NAME}" = "v${version}"
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+  package:
+    name: Package ${{ matrix.package_arch }}
+    needs: validate
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            package_arch: amd64
+          - runner: ubuntu-24.04-arm
+            package_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install native and package inspection dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            build-essential \
+            libdbus-1-dev \
+            libelf-dev \
+            libseccomp-dev \
+            libsystemd-dev \
+            pkg-config \
+            protobuf-compiler \
+            rpm \
+            zlib1g-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Read and verify package version
+        run: |
+          version="$(cargo metadata --locked --no-deps --format-version 1 | jq --raw-output '.packages[] | select(.name == "arca-cli") | .version')"
+          test -n "${version}"
+          echo "ARCA_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "ARCA_PACKAGE_ARCH=${{ matrix.package_arch }}" >> "${GITHUB_ENV}"
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p arca-cli -p arca-monitor
+
+      - name: Smoke-test release binaries
+        run: |
+          test "$(target/release/arca --version)" = "arca ${ARCA_VERSION}"
+          target/release/arca-monitor --version
+          file target/release/arca target/release/arca-monitor
+
+      - name: Build Debian package
+        uses: goreleaser/nfpm-action@v2
+        with:
+          version: v2.49.0
+          args: package --config nfpm.yaml --packager deb --target dist/
+
+      - name: Build RPM package
+        uses: goreleaser/nfpm-action@v2
+        with:
+          version: v2.49.0
+          args: package --config nfpm.yaml --packager rpm --target dist/
+
+      - name: Inspect generated packages
+        run: |
+          test "$(find dist -maxdepth 1 -type f -name '*.deb' | wc --lines)" -eq 1
+          test "$(find dist -maxdepth 1 -type f -name '*.rpm' | wc --lines)" -eq 1
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+          rpm --query --package --info dist/*.rpm
+          rpm --query --package --list dist/*.rpm
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: arca-packages-${{ matrix.package_arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arca-packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify release assets
+        run: |
+          test "$(find dist -maxdepth 1 -type f -name '*.deb' | wc --lines)" -eq 2
+          test "$(find dist -maxdepth 1 -type f -name '*.rpm' | wc --lines)" -eq 2
+          ls -lh dist
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

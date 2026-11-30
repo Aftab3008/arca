@@ -1,0 +1,40 @@
+name: arca
+arch: "${ARCA_PACKAGE_ARCH}"
+platform: linux
+version: "${ARCA_VERSION}"
+release: "1"
+section: utils
+priority: optional
+maintainer: Arca Contributors
+vendor: Arca
+homepage: https://github.com/Aftab3008/arca
+license: Apache-2.0
+description: Daemonless, rootless-first container engine with filesystem history
+
+contents:
+  - src: target/release/arca
+    dst: /usr/bin/arca
+    file_info:
+      mode: 0755
+  - src: target/release/arca-monitor
+    dst: /usr/libexec/arca/arca-monitor
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/doc/arca/LICENSE
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - libc6
+      - libgcc-s1
+      - libseccomp2
+      - skopeo
+  rpm:
+    depends:
+      - glibc
+      - libgcc
+      - libseccomp
+      - skopeo
