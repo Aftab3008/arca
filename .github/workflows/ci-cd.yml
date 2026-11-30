@@ -37,6 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes \
             build-essential \
+            jq \
             libdbus-1-dev \
             libelf-dev \
             libseccomp-dev \
@@ -76,8 +77,12 @@ jobs:
         include:
           - runner: ubuntu-24.04
             package_arch: amd64
+            nfpm_archive_arch: x86_64
+            nfpm_sha256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
           - runner: ubuntu-24.04-arm
             package_arch: arm64
+            nfpm_archive_arch: arm64
+            nfpm_sha256: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -89,6 +94,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes \
             build-essential \
+            curl \
+            file \
+            jq \
             libdbus-1-dev \
             libelf-dev \
             libseccomp-dev \
@@ -117,17 +125,27 @@ jobs:
           target/release/arca-monitor --version
           file target/release/arca target/release/arca-monitor
 
+      - name: Install nFPM
+        env:
+          NFPM_ARCHIVE_ARCH: ${{ matrix.nfpm_archive_arch }}
+          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
+          NFPM_VERSION: 2.49.0
+        run: |
+          curl --fail --location --silent --show-error \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_${NFPM_ARCHIVE_ARCH}.tar.gz" \
+            --output nfpm.tar.gz
+          echo "${NFPM_SHA256}  nfpm.tar.gz" | sha256sum --check --strict
+          tar --extract --gzip --file nfpm.tar.gz nfpm
+          sudo install --mode 0755 nfpm /usr/local/bin/nfpm
+          nfpm --version
+
       - name: Build Debian package
-        uses: goreleaser/nfpm-action@v2
-        with:
-          version: v2.49.0
-          args: package --config nfpm.yaml --packager deb --target dist/
+        run: |
+          mkdir --parents dist
+          nfpm package --config nfpm.yaml --packager deb --target dist/
 
       - name: Build RPM package
-        uses: goreleaser/nfpm-action@v2
-        with:
-          version: v2.49.0
-          args: package --config nfpm.yaml --packager rpm --target dist/
+        run: nfpm package --config nfpm.yaml --packager rpm --target dist/
 
       - name: Inspect generated packages
         run: |

@@ -183,7 +183,7 @@ The `package` matrix declares `needs: validate`, so no package build starts unle
 | Manual `workflow_dispatch` run | Yes        | Yes; retained as workflow artifacts for 14 days | No             |
 | Tag matching `v*`              | Yes        | Yes                                             | Yes            |
 
-The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, uses [nFPM](https://nfpm.goreleaser.com/) with [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it. Native runners avoid fragile cross-linking around Arca's `libseccomp` integration.
+The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, downloads the pinned nFPM `2.49.0` binary for the runner architecture, verifies its SHA-256 checksum, uses [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it. Native runners avoid fragile cross-linking around Arca's `libseccomp` integration.
 
 To publish version `0.1.1`, first merge or push the version bump to `main`, then create the exact matching tag:
 
