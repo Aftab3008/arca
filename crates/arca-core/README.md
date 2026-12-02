@@ -22,8 +22,10 @@ src/
     ├── digest_tests.rs
     ├── oci_layout.rs               Temporary OCI Image Layout validation
     ├── oci_layout_tests.rs
-    ├── skopeo.rs                   Registry-to-OCI transport adapter
-    ├── skopeo_tests.rs
+    ├── registry.rs                 Native registry-to-OCI transfer
+    ├── registry_tests.rs
+    ├── registry_auth.rs            Inline registry credential lookup
+    ├── registry_auth_tests.rs
     ├── store.rs                    Verified, content-addressed blob storage
     └── store_tests.rs
 ```
@@ -44,8 +46,8 @@ They do not depend on internal paths such as `arca_core::image::store`.
 ### `engine`
 
 Coordinates services and owns operation sequencing. `Engine::pull_image` creates
-isolated ingest storage, invokes Skopeo, validates the resulting OCI layout, and
-imports it into the content store. The engine depends on `paths`, `image`, and
+isolated ingest storage, pulls a registry image with `oci-client`, and imports the
+validated OCI layout into the content store. The engine depends on `paths`, `image`, and
 `arca-runtime`; those modules do not depend on the engine.
 
 ### `paths`
@@ -59,8 +61,9 @@ Contains the complete image bounded context:
 
 - `reference`: validates user-provided registry references;
 - `digest`: validates immutable SHA-256 content identities;
-- `oci_layout`: validates temporary OCI layouts produced by Skopeo;
-- `skopeo`: adapts the external Skopeo process to Arca-owned types;
+- `oci_layout`: validates temporary OCI layouts;
+- `registry`: resolves manifests and streams verified registry blobs into ingest;
+- `registry_auth`: resolves inline credentials without invoking helpers;
 - `store`: verifies, deduplicates, and indexes durable image content.
 
 Tests remain separate source files next to the implementation they cover. They are
@@ -77,7 +80,8 @@ engine
     │   ├── reference
     │   ├── digest
     │   ├── oci_layout
-    │   ├── skopeo
+    │   ├── registry
+    │   ├── registry_auth
     │   └── store
     └── arca-runtime
             ↓

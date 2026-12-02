@@ -31,10 +31,10 @@ overrides:
       - libc6
       - libgcc-s1
       - libseccomp2
-      - skopeo
+      - ca-certificates
   rpm:
     depends:
       - glibc
       - libgcc
       - libseccomp
-      - skopeo
+      - ca-certificates

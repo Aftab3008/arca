@@ -1,6 +1,6 @@
 use crate::{
-    ContentStore, ContentStoreError, EnginePaths, EnginePathsError, ImageReference, SkopeoClient,
-    SkopeoError, StoredImage,
+    ContentStore, ContentStoreError, EnginePaths, EnginePathsError, ImageReference, PullOptions,
+    RegistryError, StoredImage, image::pull_to_oci,
 };
 use arca_runtime::{Runtime, RuntimeConfig};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,6 @@ pub struct Engine {
     runtime: Runtime,
     paths: EnginePaths,
     content_store: ContentStore,
-    skopeo: SkopeoClient,
 }
 
 impl Engine {
@@ -30,7 +29,6 @@ impl Engine {
             runtime: Runtime::new(config),
             paths,
             content_store,
-            skopeo: SkopeoClient::default(),
         })
     }
 
@@ -38,9 +36,22 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error when temporary ingest storage cannot be created,
-    /// Skopeo fails, OCI validation fails, or content import fails.
-    pub fn pull_image(&self, image: &ImageReference) -> Result<StoredImage, EngineError> {
+    /// Returns an error when registry transfer, layout validation, or local import fails.
+    pub async fn pull_image(&self, image: &ImageReference) -> Result<StoredImage, EngineError> {
+        self.pull_image_with_options(image, &PullOptions::default())
+            .await
+    }
+
+    /// Pulls a registry image with explicit credential or transport options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when registry transfer, layout validation, or local import fails.
+    pub async fn pull_image_with_options(
+        &self,
+        image: &ImageReference,
+        options: &PullOptions,
+    ) -> Result<StoredImage, EngineError> {
         let ingest = tempfile::Builder::new()
             .prefix("pull-")
             .tempdir_in(self.paths.image_ingest_dir())
@@ -48,10 +59,16 @@ impl Engine {
                 path: self.paths.image_ingest_dir(),
                 source,
             })?;
-        let layout = self.skopeo.copy_to_oci(image, ingest.path())?;
-        self.content_store
-            .import_layout(image, &layout)
-            .map_err(EngineError::from)
+        let layout = pull_to_oci(image, ingest.path(), options).await?;
+        let content_store = self.content_store.clone();
+        let image = image.clone();
+        tokio::task::spawn_blocking(move || {
+            let stored = content_store.import_layout(&image, &layout);
+            drop(ingest);
+            stored
+        })
+        .await?
+        .map_err(EngineError::from)
     }
 
     #[must_use]
@@ -83,7 +100,10 @@ pub enum EngineError {
     },
 
     #[error(transparent)]
-    Skopeo(#[from] SkopeoError),
+    Registry(#[from] RegistryError),
+
+    #[error("image import task failed: {0}")]
+    ImageImportTask(#[from] tokio::task::JoinError),
 
     #[error(transparent)]
     ContentStore(#[from] ContentStoreError),

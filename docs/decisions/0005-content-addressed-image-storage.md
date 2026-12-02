@@ -10,8 +10,8 @@ content-addressed blobs. SHA-256 is the initially supported digest algorithm. Im
 names and tags are mutable references to immutable manifest digests; they are not
 used as filesystem paths or permanent image identities.
 
-Skopeo pulls into a unique temporary OCI Image Layout under `images/ingest/`. Arca
-validates that layout before importing verified blobs into the shared
+Arca pulls directly from the registry into a unique temporary OCI Image Layout
+under `images/ingest/` and validates the layout before importing blobs into the shared
 `images/blobs/sha256/` store. A failed or interrupted pull must not make partial
 content visible as a complete image.
 

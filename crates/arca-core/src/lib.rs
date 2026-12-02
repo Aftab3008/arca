@@ -8,8 +8,8 @@ mod paths;
 
 pub use engine::{Engine, EngineError};
 pub use image::{
-    ContentDigest, ContentDigestError, ContentStore, ContentStoreError, ImageReference,
-    ImageReferenceError, OciImageLayout, OciImageLayoutError, SkopeoClient, SkopeoError,
-    StoredImage,
+    ContentDigest, ContentDigestError, ContentStore, ContentStoreError, CredentialError,
+    ImageReference, ImageReferenceError, OciImageLayout, OciImageLayoutError, PullOptions,
+    RegistryError, StoredImage,
 };
 pub use paths::{EnginePaths, EnginePathsError};

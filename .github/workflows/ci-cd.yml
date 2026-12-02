@@ -103,6 +103,7 @@ jobs:
             libsystemd-dev \
             pkg-config \
             protobuf-compiler \
+            python3 \
             rpm \
             zlib1g-dev
 
@@ -124,6 +125,7 @@ jobs:
           test "$(target/release/arca --version)" = "arca ${ARCA_VERSION}"
           target/release/arca-monitor --version
           file target/release/arca target/release/arca-monitor
+          python3 tests/native-pull.py target/release/arca
 
       - name: Install nFPM
         env:
@@ -155,6 +157,12 @@ jobs:
           dpkg-deb --contents dist/*.deb
           rpm --query --package --info dist/*.rpm
           rpm --query --package --list dist/*.rpm
+          deb_requires="$(dpkg-deb --field dist/*.deb Depends Pre-Depends Recommends)"
+          rpm_requires="$(rpm --query --package --requires dist/*.rpm)"
+          if printf '%s\n' "${deb_requires}" "${rpm_requires}" | grep -Eiq '(^|[[:space:],|])skopeo([[:space:],|:(]|$)'; then
+            echo 'Arca packages must not depend on Skopeo.' >&2
+            exit 1
+          fi
 
       - name: Upload packages
         uses: actions/upload-artifact@v4

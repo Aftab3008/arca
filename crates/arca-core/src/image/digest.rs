@@ -44,6 +44,10 @@ impl ContentDigest {
     pub fn as_str(&self) -> &str {
         self.value.as_ref()
     }
+
+    pub(super) fn into_oci(self) -> Digest {
+        self.value
+    }
 }
 
 impl FromStr for ContentDigest {

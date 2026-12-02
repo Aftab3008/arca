@@ -119,7 +119,17 @@ Pull a registry image into Arca's content-addressed OCI store:
 cargo run -- pull docker.io/library/alpine:latest
 ```
 
-Arca invokes Skopeo without a shell, validates its temporary OCI Image Layout, verifies every imported blob against its SHA-256 filename, deduplicates shared content, atomically updates `images/index.json`, and removes temporary ingest data. Concurrent pulls are not yet serialized; pull locking and durable recovery journaling remain follow-up work.
+Arca pulls directly from OCI and Docker Registry v2 registries over HTTPS using `oci-client`. The pull path does not invoke external image tools or require a container daemon. Pulls accept tags and SHA-256 digest references. For multi-platform images, Arca selects a manifest matching the host OS and architecture and stores that image, not the entire index.
+
+For private images, supply a Docker- or containers-compatible auth file with inline credentials:
+
+```bash
+arca pull --authfile /path/to/auth.json registry.example.com/team/app:v1
+```
+
+Without `--authfile`, `REGISTRY_AUTH_FILE` takes precedence over the default XDG runtime and config `containers/auth.json` files and Docker `config.json`. Arca falls back to anonymous access when no credentials match. If the configuration requires an external credential helper or identity-token exchange, use `--authfile` to select a file with inline credentials (or an empty `{}` file to force an anonymous pull). Arca does not read `registries.conf` or external signature policies. Use `--plain-http` only for a trusted registry that explicitly requires cleartext HTTP; credentials sent over that connection are not encrypted.
+
+Arca streams up to four distinct blobs at once into an isolated OCI layout, checks sizes and SHA-256 digests, and preserves the selected manifest bytes and media type. It then imports verified content, deduplicates stored blobs, atomically replaces `images/index.json`, and removes temporary ingest data. Concurrent pull processes are not yet serialized; pull locking and durable recovery journaling remain follow-up work.
 
 ## Storage and state layout
 
@@ -144,7 +154,7 @@ The current and planned layout is:
 $HOME/.local/share/arca/                 Durable, potentially large content
 ├── images/
 │   ├── blobs/sha256/                    Shared content-addressed OCI blobs
-│   └── ingest/                          Temporary Skopeo OCI layouts
+│   └── ingest/                          Temporary OCI ingest layouts
 ├── snapshots/                           Unpacked image and container filesystems
 ├── bundles/                             Arca-generated OCI runtime bundles
 └── generations/                         Immutable container filesystem history
@@ -157,7 +167,7 @@ $HOME/.local/state/arca/                 Durable operational metadata
 The directory names below each root describe the intended ownership boundaries and may be refined as their domain types are implemented. In particular:
 
 - `images/blobs/sha256/` stores immutable manifests, configurations, and compressed layers once by digest so images can share content.
-- `images/ingest/` isolates partial Skopeo pulls as temporary OCI Image Layouts until validation and import complete.
+- `images/ingest/` isolates partial registry pulls as temporary OCI Image Layouts until validation and import complete.
 - `snapshots/` stores unpacked image layers and container filesystem snapshots separately from compressed registry content.
 - `bundles/` stores generated OCI `config.json` files and root filesystem mount points used to launch containers.
 - `generations/` stores immutable container filesystem history independently of transient runtime state.
@@ -196,7 +206,7 @@ For tag builds, the validation gate verifies that the tagged commit belongs to `
 
 To enforce CI before merging, configure a GitHub ruleset or branch-protection rule for `main` that requires pull requests and the **Validate** status check. The workflow defines the check, while the repository rule prevents maintainers from merging around it.
 
-Package runtime dependencies include Skopeo for image acquisition and the native libraries observed in the release binaries. To create packages locally after installing nFPM:
+Package runtime dependencies include system CA certificates for HTTPS registry pulls and the native libraries observed in the release binaries. To create packages locally after installing nFPM:
 
 ```bash
 cargo build --release --locked -p arca-cli -p arca-monitor
