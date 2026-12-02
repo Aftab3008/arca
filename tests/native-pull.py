@@ -73,6 +73,11 @@ def smoke_test(binary):
             thread.start()
             try:
                 root = Path(directory)
+                docker = root / ".docker"
+                docker.mkdir()
+                (docker / "config.json").write_text(
+                    '{"credsStore":"desktop"}', encoding="utf-8"
+                )
                 env = {
                     "PATH": "",
                     "HOME": str(root),

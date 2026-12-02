@@ -40,8 +40,9 @@ pub enum CredentialError {
 /// (defaulting to `$HOME/.config` for the config directory), then
 /// `$DOCKER_CONFIG/config.json` (defaulting to `$HOME/.docker` for the Docker
 /// directory). Ignore non-absolute XDG directories. Skip unset directories,
-/// missing default files, and files with no matching credentials. Other I/O or
-/// parsing failures stop the search. No match yields anonymous auth.
+/// missing default files, files with no matching credentials, and sources that
+/// require a helper or identity-token exchange. Other I/O or parsing failures
+/// stop the search. No usable credentials yields anonymous auth.
 ///
 /// Within a file, the longest repository-prefix key wins at a slash boundary.
 /// An empty winning entry is a placeholder, not a reason to try a less specific
@@ -49,9 +50,9 @@ pub enum CredentialError {
 ///
 /// A matching registry-specific `credHelpers` entry takes precedence over
 /// inline credentials. A global `credsStore` applies only if there are no
-/// matching inline credentials. Neither is executed; both return a typed error
-/// when applicable. A Docker `registrytoken` takes precedence over basic auth.
-/// An `identitytoken` on its own needs an exchange `oci-client` does not support.
+/// matching inline credentials. Neither is executed. An explicit auth file
+/// returns an error when it requires a helper or an unsupported identity-token
+/// exchange. A Docker `registrytoken` takes precedence over basic auth.
 pub(super) fn resolve(
     reference: &Reference,
     auth_file: Option<&Path>,
@@ -95,10 +96,14 @@ fn resolve_with_env(
         match read_auth(&directory.join(filename), reference, location) {
             Ok(Some(auth)) => return Ok(auth),
             Ok(None)
-            | Err(CredentialError::Read {
-                kind: io::ErrorKind::NotFound,
-                ..
-            }) => (),
+            | Err(
+                CredentialError::Read {
+                    kind: io::ErrorKind::NotFound,
+                    ..
+                }
+                | CredentialError::CredentialHelperUnsupported { .. }
+                | CredentialError::IdentityTokenUnsupported { .. },
+            ) => (),
             Err(error) => return Err(error),
         }
     }

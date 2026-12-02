@@ -264,6 +264,8 @@ fn default_search_uses_runtime_then_config_then_docker_and_skips_missing_files()
     write_config(&xdg_config, &config("config"));
     write_config(&runtime, &config("runtime"));
     assert_eq!(resolve().unwrap(), basic("runtime", "secret"));
+    write_config(&runtime, &json!({"credsStore": "secretservice"}));
+    assert_eq!(resolve().unwrap(), basic("config", "secret"));
     write_config(&runtime, &json!({"auths": {"other.example": true}}));
     assert_eq!(resolve().unwrap(), basic("config", "secret"));
     fs::remove_file(xdg_config).unwrap();
@@ -284,6 +286,43 @@ fn default_search_uses_runtime_then_config_then_docker_and_skips_missing_files()
             ..
         })
     ));
+}
+
+#[test]
+fn auto_discovered_helpers_and_identity_tokens_do_not_block_public_pulls() {
+    let dir = tempdir().unwrap();
+    let docker = dir.path().join(".docker/config.json");
+    let reference = "bash".parse().unwrap();
+    let env = |name: &str| (name == "HOME").then(|| dir.path().as_os_str().to_owned());
+
+    for (config, expected_error) in [
+        (
+            json!({"auths": {"https://index.docker.io/v1/": {}}, "credsStore": "desktop"}),
+            CredentialError::CredentialHelperUnsupported {
+                location: "--authfile",
+            },
+        ),
+        (
+            json!({"credHelpers": {"docker.io": "secretservice"}}),
+            CredentialError::CredentialHelperUnsupported {
+                location: "--authfile",
+            },
+        ),
+        (
+            json!({"auths": {"docker.io": {"identitytoken": "test-refresh-token"}}}),
+            CredentialError::IdentityTokenUnsupported {
+                location: "--authfile",
+            },
+        ),
+    ] {
+        write_config(&docker, &config);
+        assert_eq!(
+            resolve_with_env(&reference, None, env).unwrap(),
+            RegistryAuth::Anonymous
+        );
+        let error = resolve_with_env(&reference, Some(&docker), env).unwrap_err();
+        assert_eq!(error.to_string(), expected_error.to_string());
+    }
 }
 
 #[test]
