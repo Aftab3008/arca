@@ -9,7 +9,7 @@ pub use digest::{ContentDigest, ContentDigestError};
 pub use oci_layout::{OciImageLayout, OciImageLayoutError};
 pub use reference::{ImageReference, ImageReferenceError};
 pub(crate) use registry::pull_to_oci;
-pub use registry::{PullOptions, RegistryError};
+pub use registry::{BlobKind, PullOptions, PullProgress, RegistryError};
 pub use registry_auth::CredentialError;
 pub use store::{ContentStore, ContentStoreError, StoredImage};
 

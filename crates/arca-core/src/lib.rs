@@ -8,8 +8,8 @@ mod paths;
 
 pub use engine::{Engine, EngineError};
 pub use image::{
-    ContentDigest, ContentDigestError, ContentStore, ContentStoreError, CredentialError,
+    BlobKind, ContentDigest, ContentDigestError, ContentStore, ContentStoreError, CredentialError,
     ImageReference, ImageReferenceError, OciImageLayout, OciImageLayoutError, PullOptions,
-    RegistryError, StoredImage,
+    PullProgress, RegistryError, StoredImage,
 };
 pub use paths::{EnginePaths, EnginePathsError};

@@ -1,6 +1,6 @@
 use crate::{
     ContentStore, ContentStoreError, EnginePaths, EnginePathsError, ImageReference, PullOptions,
-    RegistryError, StoredImage, image::pull_to_oci,
+    PullProgress, RegistryError, StoredImage, image::pull_to_oci,
 };
 use arca_runtime::{Runtime, RuntimeConfig};
 use std::path::{Path, PathBuf};
@@ -52,6 +52,23 @@ impl Engine {
         image: &ImageReference,
         options: &PullOptions,
     ) -> Result<StoredImage, EngineError> {
+        self.pull_image_with_progress(image, options, &|_| {}).await
+    }
+
+    /// Pulls an image and reports transfer progress as it happens.
+    ///
+    /// Blob events can interleave because downloads run concurrently. The callback
+    /// runs inline with transfer and should return promptly.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when registry transfer, layout validation, or local import fails.
+    pub async fn pull_image_with_progress(
+        &self,
+        image: &ImageReference,
+        options: &PullOptions,
+        progress: &(impl Fn(PullProgress<'_>) + Sync),
+    ) -> Result<StoredImage, EngineError> {
         let ingest = tempfile::Builder::new()
             .prefix("pull-")
             .tempdir_in(self.paths.image_ingest_dir())
@@ -59,7 +76,8 @@ impl Engine {
                 path: self.paths.image_ingest_dir(),
                 source,
             })?;
-        let layout = pull_to_oci(image, ingest.path(), options).await?;
+        let layout = pull_to_oci(image, ingest.path(), options, progress).await?;
+        progress(PullProgress::Importing);
         let content_store = self.content_store.clone();
         let image = image.clone();
         tokio::task::spawn_blocking(move || {

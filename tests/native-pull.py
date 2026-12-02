@@ -1,12 +1,17 @@
 """Smoke-test a built Arca binary with only a loopback registry available."""
 
 import argparse
+import fcntl
 import gzip
 import hashlib
 import json
+import os
 import platform
+import pty
+import struct
 import subprocess
 import tempfile
+import termios
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -24,6 +29,32 @@ def digest(data):
 
 def descriptor(media_type, data):
     return {"mediaType": media_type, "digest": digest(data), "size": len(data)}
+
+
+def terminal_pull(command, root, env):
+    master, terminal = pty.openpty()
+    try:
+        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+        subprocess.run(
+            command,
+            cwd=root,
+            env=dict(env, TERM="xterm"),
+            stderr=terminal,
+            stdout=subprocess.PIPE,
+            timeout=30,
+            check=True,
+        )
+        os.set_blocking(master, False)
+        output = bytearray()
+        try:
+            while chunk := os.read(master, 4096):
+                output.extend(chunk)
+        except BlockingIOError:
+            pass
+        return output.decode()
+    finally:
+        os.close(terminal)
+        os.close(master)
 
 
 def smoke_test(binary):
@@ -88,9 +119,47 @@ def smoke_test(binary):
                 repository = f"127.0.0.1:{registry.server_port}/{REPOSITORY}"
                 reference = f"{repository}:test"
                 command = [binary, "pull", "--plain-http"]
-                subprocess.run(
-                    [*command, reference], cwd=root, env=env, timeout=30, check=True
+                pulled = subprocess.run(
+                    [*command, reference],
+                    cwd=root,
+                    env=env,
+                    timeout=30,
+                    check=True,
+                    capture_output=True,
+                    text=True,
                 )
+                expected_stdout = f"pulled {reference}\ndigest: {digest(manifest)}\n"
+                assert pulled.stdout == expected_stdout, pulled.stdout
+                for line in (
+                    "Resolving image manifest",
+                    f"Resolved manifest {digest(manifest)}",
+                    f"Downloading config {digest(config)[:19]}",
+                    f"Downloading layer {digest(layer)[:19]}",
+                    f"Verified config {digest(config)[:19]}",
+                    f"Verified layer {digest(layer)[:19]}",
+                    "Importing image into the local store",
+                ):
+                    assert line in pulled.stderr, pulled.stderr
+                assert "\x1b" not in pulled.stderr, pulled.stderr
+
+                terminal = terminal_pull([*command, reference], root, env)
+                assert "\x1b[" in terminal, terminal  # Terminal redraws were active.
+                for kind, data in (("config", config), ("layer", layer)):
+                    assert (
+                        terminal.count(f"Verified {kind} {digest(data)[:19]}") == 1
+                    ), terminal
+
+                quiet = subprocess.run(
+                    [*command, "--quiet", reference],
+                    cwd=root,
+                    env=env,
+                    timeout=30,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                assert quiet.stdout == expected_stdout, quiet.stdout
+                assert not quiet.stderr, quiet.stderr
 
                 store = root / "data" / "arca" / "images"
                 index_path = store / "index.json"

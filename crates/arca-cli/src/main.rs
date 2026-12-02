@@ -1,6 +1,9 @@
 use arca_core::{Engine, EngineError, ImageReference, ImageReferenceError, PullOptions};
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Mutex};
+
+mod pull_progress;
+use pull_progress::PullReporter;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -26,6 +29,9 @@ enum Command {
         /// Use unencrypted HTTP for the requested registry (trusted registries only).
         #[arg(long)]
         plain_http: bool,
+        /// Suppress progress output and print only the final result.
+        #[arg(short, long)]
+        quiet: bool,
     },
 }
 
@@ -44,13 +50,26 @@ async fn main() -> Result<(), CliError> {
             image,
             authfile,
             plain_http,
+            quiet,
         } => {
             let image = ImageReference::parse(image)?;
             let options = PullOptions {
                 auth_file: authfile,
                 plain_http,
             };
-            let stored = engine.pull_image_with_options(&image, &options).await?;
+            let stored = if quiet {
+                engine.pull_image_with_options(&image, &options).await?
+            } else {
+                let reporter = Mutex::new(PullReporter::new());
+                engine
+                    .pull_image_with_progress(&image, &options, &|event| {
+                        reporter
+                            .lock()
+                            .expect("pull reporter poisoned")
+                            .report(event);
+                    })
+                    .await?
+            };
             println!("pulled {}", stored.reference().as_str());
             println!("digest: {}", stored.manifest_digest());
         }

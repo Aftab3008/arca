@@ -40,11 +40,42 @@ pub struct PullOptions {
     pub plain_http: bool,
 }
 
+/// The role of a blob in the selected image manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobKind {
+    Config,
+    Layer,
+}
+
+/// A stage of the pull or an update for one content-addressed blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullProgress<'a> {
+    Resolving,
+    ManifestResolved {
+        digest: &'a str,
+    },
+    BlobStarted {
+        digest: &'a ContentDigest,
+        kind: BlobKind,
+        size: u64,
+    },
+    BlobAdvanced {
+        digest: &'a ContentDigest,
+        downloaded: u64,
+    },
+    BlobVerified {
+        digest: &'a ContentDigest,
+    },
+    Importing,
+}
+
 pub(crate) async fn pull_to_oci(
     image: &ImageReference,
     destination: &Path,
     options: &PullOptions,
+    progress: &(impl Fn(PullProgress<'_>) + Sync),
 ) -> Result<OciImageLayout, RegistryError> {
+    progress(PullProgress::Resolving);
     let reference = image.registry_reference();
     let auth = super::registry_auth::resolve(reference, options.auth_file.as_deref())?;
     let protocol = if options.plain_http {
@@ -66,13 +97,16 @@ pub(crate) async fn pull_to_oci(
         descriptor,
         blobs,
     } = resolve_manifest(&client, reference, &auth).await?;
+    progress(PullProgress::ManifestResolved {
+        digest: descriptor.digest().as_ref(),
+    });
 
     let blobs_dir = destination.join("blobs/sha256");
     fs::create_dir_all(&blobs_dir)
         .await
         .map_err(|error| filesystem_error(&blobs_dir, error))?;
     stream::iter(blobs)
-        .map(|(digest, size)| download_blob(&client, reference, &blobs_dir, digest, size))
+        .map(|(digest, blob)| download_blob(&client, reference, &blobs_dir, digest, blob, progress))
         .buffer_unordered(MAX_PARALLEL_BLOBS)
         .try_collect::<()>()
         .await?;
@@ -101,7 +135,12 @@ pub(crate) async fn pull_to_oci(
 struct ResolvedManifest {
     bytes: Vec<u8>,
     descriptor: Descriptor,
-    blobs: HashMap<ContentDigest, u64>,
+    blobs: HashMap<ContentDigest, BlobInfo>,
+}
+
+struct BlobInfo {
+    size: u64,
+    kind: BlobKind,
 }
 
 async fn resolve_manifest(
@@ -144,14 +183,20 @@ async fn resolve_manifest(
                     &[OCI_IMAGE_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE],
                     fallback,
                 )?;
-                let mut blobs = HashMap::new();
-                for blob in std::iter::once(manifest.config).chain(manifest.layers) {
+                let mut blobs: HashMap<_, BlobInfo> = HashMap::new();
+                let layers = manifest
+                    .layers
+                    .into_iter()
+                    .map(|blob| (blob, BlobKind::Layer));
+                for (blob, kind) in
+                    std::iter::once((manifest.config, BlobKind::Config)).chain(layers)
+                {
                     let digest = ContentDigest::parse(blob.digest)?;
                     let size = descriptor_size(&digest, blob.size)?;
                     match blobs.entry(digest) {
-                        Entry::Occupied(entry) => check_size(entry.key(), *entry.get(), size)?,
+                        Entry::Occupied(entry) => check_size(entry.key(), entry.get().size, size)?,
                         Entry::Vacant(entry) => {
-                            entry.insert(size);
+                            entry.insert(BlobInfo { size, kind });
                         }
                     }
                 }
@@ -216,8 +261,14 @@ async fn download_blob(
     reference: &Reference,
     directory: &Path,
     digest: ContentDigest,
-    size: u64,
+    BlobInfo { size, kind }: BlobInfo,
+    progress: &(impl Fn(PullProgress<'_>) + Sync),
 ) -> Result<(), RegistryError> {
+    progress(PullProgress::BlobStarted {
+        digest: &digest,
+        kind,
+        size,
+    });
     // A digest-only request leaves descriptor-supplied external URLs disabled.
     // The client verifies the stream digest when polled through EOF.
     let mut stream = client
@@ -244,11 +295,17 @@ async fn download_blob(
         file.write_all(&chunk)
             .await
             .map_err(|error| filesystem_error(&path, error))?;
+        progress(PullProgress::BlobAdvanced {
+            digest: &digest,
+            downloaded: received,
+        });
     }
     check_size(&digest, size, received)?;
     file.flush()
         .await
-        .map_err(|error| filesystem_error(&path, error))
+        .map_err(|error| filesystem_error(&path, error))?;
+    progress(PullProgress::BlobVerified { digest: &digest });
+    Ok(())
 }
 
 fn descriptor_size(digest: &ContentDigest, size: i64) -> Result<u64, RegistryError> {

@@ -1,6 +1,6 @@
 use super::{
-    ContentDigest, ContentStore, ImageReference, OciImageLayout,
-    registry::{PullOptions, pull_to_oci},
+    BlobKind, ContentDigest, ContentStore, ImageReference, OciImageLayout,
+    registry::{PullOptions, PullProgress, pull_to_oci},
 };
 use oci_spec::image::{Arch, Os};
 use sha2::{Digest as _, Sha256};
@@ -39,10 +39,38 @@ async fn tag_pull_preserves_raw_oci_manifest_and_imports_blobs() {
     let root = tempfile::tempdir().unwrap();
     let reference = registry.reference(TAG);
     let destination = root.path().join("layout");
-    let layout = pull_to_oci(&reference, &destination, &options(root.path(), "{}"))
-        .await
-        .unwrap();
+    let (send, events) = mpsc::channel();
+    let layout = pull_to_oci(
+        &reference,
+        &destination,
+        &options(root.path(), "{}"),
+        &|event| {
+            let update = match event {
+                PullProgress::BlobStarted {
+                    digest,
+                    kind: BlobKind::Layer,
+                    size,
+                } if digest.as_str() == image.layer.digest => ("started", size),
+                PullProgress::BlobAdvanced { digest, downloaded }
+                    if digest.as_str() == image.layer.digest =>
+                {
+                    ("advanced", downloaded)
+                }
+                PullProgress::BlobVerified { digest } if digest.as_str() == image.layer.digest => {
+                    ("verified", 0)
+                }
+                _ => return,
+            };
+            send.send(update).unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
+    let events: Vec<_> = events.try_iter().collect();
+    assert_eq!(events.first(), Some(&("started", LAYER.len() as u64)));
+    assert_eq!(events.last(), Some(&("verified", 0)));
+    assert_eq!(events[events.len() - 2], ("advanced", LAYER.len() as u64));
     assert_eq!(layout.path(), destination);
     image.assert_layout(&layout);
     let store_path = root.path().join("store");
@@ -63,6 +91,7 @@ async fn pull_overlaps_distinct_blob_requests() {
         &registry.reference(TAG),
         &root.path().join("layout"),
         &options(root.path(), "{}"),
+        &|_| {},
     )
     .await
     .unwrap();
@@ -87,6 +116,7 @@ async fn basic_auth_pull_preserves_raw_docker_schema2_manifest() {
         &registry.reference(TAG),
         &root.path().join("layout"),
         &options(root.path(), &auth),
+        &|_| {},
     )
     .await
     .unwrap();
@@ -131,6 +161,7 @@ async fn digest_pinned_index_selects_the_host_manifest() {
         &registry.reference(&index.digest),
         &root.path().join("layout"),
         &options(root.path(), "{}"),
+        &|_| {},
     )
     .await
     .unwrap();
@@ -154,12 +185,23 @@ async fn bad_layer_digest_or_size_does_not_publish_a_layout() {
         let registry = TestRegistry::start([manifest, config, layer], false);
         let root = tempfile::tempdir().unwrap();
         let destination = root.path().join("layout");
+        let (verified, confirmations) = mpsc::channel();
         let result = pull_to_oci(
             &registry.reference(TAG),
             &destination,
             &options(root.path(), "{}"),
+            &|event| {
+                if let PullProgress::BlobVerified { digest } = event {
+                    verified.send(digest.to_string()).unwrap();
+                }
+            },
         )
         .await;
+        assert!(
+            !confirmations
+                .try_iter()
+                .any(|digest| digest == image.layer.digest)
+        );
 
         let layer_path = registry_path("blobs", &image.layer.digest);
         assert!(
