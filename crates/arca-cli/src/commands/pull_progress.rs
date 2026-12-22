@@ -4,12 +4,25 @@ use std::{
     collections::HashMap,
     env,
     io::{self, Write as _},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
 const LOG_INTERVAL: Duration = Duration::from_secs(1);
 
-pub(super) struct PullReporter {
+pub(super) fn callback(quiet: bool) -> impl Fn(PullProgress<'_>) + Sync {
+    let reporter = (!quiet).then(|| Mutex::new(PullReporter::new()));
+    move |event| {
+        if let Some(reporter) = &reporter {
+            reporter
+                .lock()
+                .expect("pull reporter poisoned")
+                .report(event);
+        }
+    }
+}
+
+struct PullReporter {
     terminal: Option<MultiProgress>,
     color: bool,
     active: HashMap<ContentDigest, BlobProgress>,
@@ -23,7 +36,7 @@ struct BlobProgress {
 }
 
 impl PullReporter {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         let terminal = MultiProgress::new();
         Self {
             terminal: (!terminal.is_hidden()).then_some(terminal),
@@ -32,7 +45,7 @@ impl PullReporter {
         }
     }
 
-    pub(super) fn report(&mut self, event: PullProgress<'_>) {
+    fn report(&mut self, event: PullProgress<'_>) {
         match event {
             PullProgress::Resolving => self.line("Resolving", "image manifest"),
             PullProgress::ManifestResolved { digest } => {

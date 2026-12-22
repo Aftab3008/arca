@@ -29,17 +29,8 @@ impl EnginePaths {
     /// can provide a runtime directory, or when `$HOME` is required as an XDG
     /// data/state fallback but is unavailable.
     pub fn for_current_user() -> Result<Self, EnginePathsError> {
-        let runtime_root = if let Some(root) = non_empty_env("XDG_RUNTIME_DIR") {
-            PathBuf::from(root).join("arca")
-        } else {
-            let uid = std::fs::read_to_string("/proc/self/loginuid")
-                .ok()
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                .filter(|uid| *uid != u32::MAX)
-                .ok_or(EnginePathsError::RuntimeDirectoryUnavailable)?;
-
-            PathBuf::from(format!("/run/user/{uid}/arca"))
-        };
+        let runtime_root = arca_runtime::RuntimeConfig::root_for_current_user()
+            .map_err(|_| EnginePathsError::RuntimeDirectoryUnavailable)?;
 
         let home = non_empty_env("HOME").map(PathBuf::from);
         let data_root = if let Some(root) = non_empty_env("XDG_DATA_HOME") {

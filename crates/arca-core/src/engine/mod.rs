@@ -1,7 +1,7 @@
-use crate::{
-    ContentStore, ContentStoreError, EnginePaths, EnginePathsError, ImageReference, PullOptions,
-    PullProgress, RegistryError, StoredImage, image::pull_to_oci,
-};
+mod acquire;
+mod pull;
+
+use crate::{ContentStore, ContentStoreError, EnginePaths, EnginePathsError, RegistryError};
 use arca_runtime::{Runtime, RuntimeConfig};
 use std::path::{Path, PathBuf};
 
@@ -31,63 +31,6 @@ impl Engine {
             paths,
             content_store,
         })
-    }
-
-    /// Pulls a registry image and imports it into Arca's shared content store.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when registry transfer, layout validation, or local import fails.
-    pub async fn pull_image(&self, image: &ImageReference) -> Result<StoredImage, EngineError> {
-        self.pull_image_with_options(image, &PullOptions::default())
-            .await
-    }
-
-    /// Pulls a registry image with explicit credential or transport options.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when registry transfer, layout validation, or local import fails.
-    pub async fn pull_image_with_options(
-        &self,
-        image: &ImageReference,
-        options: &PullOptions,
-    ) -> Result<StoredImage, EngineError> {
-        self.pull_image_with_progress(image, options, &|_| {}).await
-    }
-
-    /// Pulls an image and reports transfer progress as it happens.
-    ///
-    /// Blob events can interleave because downloads run concurrently. The callback
-    /// runs inline with transfer and should return promptly.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when registry transfer, layout validation, or local import fails.
-    pub async fn pull_image_with_progress(
-        &self,
-        image: &ImageReference,
-        options: &PullOptions,
-        progress: &(impl Fn(PullProgress<'_>) + Sync),
-    ) -> Result<StoredImage, EngineError> {
-        let ingest = tempfile::Builder::new()
-            .prefix("pull-")
-            .tempdir_in(self.paths.image_ingest_dir())
-            .map_err(|source| EngineError::CreateImageIngest {
-                path: self.paths.image_ingest_dir(),
-                source,
-            })?;
-        let layout = pull_to_oci(image, ingest.path(), options, progress).await?;
-        progress(PullProgress::Importing);
-        let content_store = self.content_store.clone();
-        let image = image.clone();
-        tokio::task::spawn_blocking(move || {
-            let stored = content_store.import_ingest(&image, &layout);
-            drop(ingest);
-            stored
-        })
-        .await?
-        .map_err(EngineError::from)
     }
 
     #[must_use]
@@ -121,9 +64,15 @@ pub enum EngineError {
     #[error(transparent)]
     Registry(#[from] RegistryError),
 
+    #[error("local image resolution task failed: {0}")]
+    ImageResolutionTask(#[source] tokio::task::JoinError),
+
     #[error("image import task failed: {0}")]
     ImageImportTask(#[from] tokio::task::JoinError),
 
     #[error(transparent)]
     ContentStore(#[from] ContentStoreError),
+
+    #[error("image '{reference}' not found locally and pulling is disabled")]
+    ImageNotFound { reference: String },
 }

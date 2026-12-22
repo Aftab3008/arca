@@ -1,65 +1,21 @@
 //! Synchronous adapter for youki and other runc-compatible OCI runtime CLIs.
 
+mod command;
+mod config;
+mod error;
+
+pub use config::RuntimeConfig;
+pub use error::{InvalidContainerId, RuntimeConfigError, RuntimeOperationError};
+
+use command::OciCommand;
 use std::{
-    env, fs, io,
+    fs,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
 };
 
 #[cfg(test)]
 #[path = "tests/lib_tests.rs"]
 mod lib_tests;
-
-#[derive(Debug, Clone)]
-pub struct RuntimeConfig {
-    root: PathBuf,
-    executable: PathBuf,
-}
-
-impl RuntimeConfig {
-    #[must_use]
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        let executable = env::var_os("ARCA_RUNTIME")
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "youki".into());
-        Self {
-            root: root.into(),
-            executable: executable.into(),
-        }
-    }
-
-    #[must_use]
-    pub fn with_executable(mut self, executable: impl Into<PathBuf>) -> Self {
-        self.executable = executable.into();
-        self
-    }
-
-    /// Resolves Arca's per-user runtime directory.
-    ///
-    /// # Errors
-    /// Returns an error if neither XDG nor the login UID supplies a runtime root.
-    pub fn for_current_user() -> Result<Self, RuntimeConfigError> {
-        if let Some(root) = env::var_os("XDG_RUNTIME_DIR").filter(|root| !root.is_empty()) {
-            return Ok(Self::new(PathBuf::from(root).join("arca")));
-        }
-        let uid = fs::read_to_string("/proc/self/loginuid")
-            .ok()
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .filter(|uid| *uid != u32::MAX)
-            .ok_or(RuntimeConfigError::RuntimeDirectoryUnavailable)?;
-        Ok(Self::new(format!("/run/user/{uid}/arca")))
-    }
-
-    fn command(&self, systemd: bool, action: &str) -> Command {
-        let mut command = Command::new(&self.executable);
-        command.arg("--root").arg(&self.root);
-        if systemd {
-            command.arg("--systemd-cgroup");
-        }
-        command.arg(action);
-        command
-    }
-}
 
 #[derive(Debug)]
 pub struct Runtime {
@@ -115,15 +71,11 @@ impl Runtime {
             .prefix(".create-")
             .tempdir_in(self.root())?;
         let pid_file = scratch.path().join("init.pid");
-        let mut create = self.config.command(request.systemd_cgroup, "create");
-        create
-            .arg("--bundle")
-            .arg(&request.bundle)
-            .arg("--pid-file")
-            .arg(&pid_file)
-            .arg(&request.container_id);
         // A failed create may mean that another monitor already owns this ID.
-        execute(&mut create, "create")?;
+        OciCommand::Create {
+            pid_file: &pid_file,
+        }
+        .execute(&self.config, &request)?;
         let pid = fs::read_to_string(&pid_file)
             .map_err(RuntimeOperationError::Io)
             .and_then(|text| {
@@ -136,7 +88,7 @@ impl Runtime {
         let init_pid = match pid {
             Ok(pid) => pid,
             Err(error) => {
-                delete(&self.config, &request, true)?;
+                OciCommand::Delete { force: true }.execute(&self.config, &request)?;
                 return Err(error);
             }
         };
@@ -146,37 +98,6 @@ impl Runtime {
             init_pid,
         })
     }
-}
-
-fn execute(command: &mut Command, action: &'static str) -> Result<(), RuntimeOperationError> {
-    let executable = PathBuf::from(command.get_program());
-    let status = command
-        .status()
-        .map_err(|source| RuntimeOperationError::Launch {
-            executable: executable.clone(),
-            action,
-            source,
-        })?;
-    if !status.success() {
-        return Err(RuntimeOperationError::Failed {
-            executable,
-            action,
-            status,
-        });
-    }
-    Ok(())
-}
-
-fn delete(
-    config: &RuntimeConfig,
-    request: &CreateContainerRequest,
-    force: bool,
-) -> Result<(), RuntimeOperationError> {
-    let mut command = config.command(request.systemd_cgroup, "delete");
-    if force {
-        command.arg("--force");
-    }
-    execute(command.arg(&request.container_id), "delete")
 }
 
 #[derive(Debug)]
@@ -224,49 +145,12 @@ impl ManagedContainer {
     /// # Errors
     /// Returns an error when the selected runtime cannot start the container.
     pub fn start(&self) -> Result<(), RuntimeOperationError> {
-        let mut command = self.config.command(self.request.systemd_cgroup, "start");
-        execute(command.arg(self.id()), "start")
+        OciCommand::Start.execute(&self.config, &self.request)
     }
 
     /// # Errors
     /// Returns an error when the selected runtime cannot remove the container.
     pub fn delete(&self, force: bool) -> Result<(), RuntimeOperationError> {
-        delete(&self.config, &self.request, force)
+        OciCommand::Delete { force }.execute(&self.config, &self.request)
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RuntimeConfigError {
-    #[error("cannot determine the per-user runtime directory")]
-    RuntimeDirectoryUnavailable,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("invalid or reserved container ID {0:?}")]
-pub struct InvalidContainerId(String);
-
-#[derive(Debug, thiserror::Error)]
-pub enum RuntimeOperationError {
-    #[error(transparent)]
-    InvalidContainerId(#[from] InvalidContainerId),
-    #[error("OCI bundle does not contain {0}")]
-    MissingBundleConfig(PathBuf),
-    #[error("failed to prepare runtime storage or read init PID: {0}")]
-    Io(#[from] io::Error),
-    #[error("OCI runtime did not write a positive init PID")]
-    InvalidPid,
-    #[error(
-        "cannot execute {executable} {action}: {source}; install the runtime or set ARCA_RUNTIME"
-    )]
-    Launch {
-        executable: PathBuf,
-        action: &'static str,
-        source: io::Error,
-    },
-    #[error("{executable} {action} failed: {status}")]
-    Failed {
-        executable: PathBuf,
-        action: &'static str,
-        status: ExitStatus,
-    },
 }

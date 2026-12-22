@@ -1,5 +1,6 @@
 mod digest;
 mod oci_layout;
+mod policy;
 mod reference;
 mod registry;
 mod registry_auth;
@@ -7,6 +8,7 @@ mod store;
 
 pub use digest::{ContentDigest, ContentDigestError};
 pub use oci_layout::{OciImageLayout, OciImageLayoutError};
+pub use policy::PullPolicy;
 pub use reference::{ImageReference, ImageReferenceError};
 pub(crate) use registry::pull_to_oci;
 pub use registry::{BlobKind, PullOptions, PullProgress, RegistryError};

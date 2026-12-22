@@ -1,4 +1,6 @@
-use super::oci_layout::{validate_config, validate_manifest};
+use super::oci_layout::{
+    SUPPORTED_INDEX_SCHEMA_VERSION, validate_config, validate_index_schema, validate_manifest,
+};
 use crate::{
     ContentDigest, ContentDigestError, ImageReference, OciImageLayout, OciImageLayoutError,
 };
@@ -40,6 +42,77 @@ impl ContentStore {
         layout: &OciImageLayout,
     ) -> Result<StoredImage, ContentStoreError> {
         self.import(image, layout, ImportMode::Copy)
+    }
+
+    /// Resolves an image reference from the local content store.
+    ///
+    /// Returns `None` when the index or requested reference does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is unreadable or unsupported, the reference
+    /// is ambiguous, or the manifest blob fails integrity verification.
+    pub fn resolve(
+        &self,
+        image: &ImageReference,
+    ) -> Result<Option<StoredImage>, ContentStoreError> {
+        let Some(index) = self.read_index()? else {
+            return Ok(None);
+        };
+
+        let mut matches = index
+            .manifests()
+            .iter()
+            .filter(|descriptor| matches_reference(descriptor, image));
+
+        let Some(descriptor) = matches.next() else {
+            return Ok(None);
+        };
+
+        if matches.next().is_some() {
+            return Err(ContentStoreError::DuplicateEntries {
+                reference: image.as_str().to_owned(),
+            });
+        }
+
+        let manifest_digest = ContentDigest::parse(descriptor.digest())?;
+
+        let blob_path = self
+            .root
+            .join("blobs")
+            .join(manifest_digest.algorithm())
+            .join(manifest_digest.encoded());
+
+        verify_blob(
+            &blob_path,
+            &manifest_digest,
+            descriptor.size(),
+            &mut io::sink(),
+        )?;
+
+        Ok(Some(StoredImage {
+            reference: image.clone(),
+            manifest_digest,
+        }))
+    }
+
+    fn read_index(&self) -> Result<Option<ImageIndex>, ContentStoreError> {
+        let index_path = self.root.join("index.json");
+
+        match ImageIndex::from_file(&index_path) {
+            Ok(index) => {
+                validate_index_schema(&index)?;
+                Ok(Some(index))
+            }
+            Err(oci_spec::OciSpecError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(None)
+            }
+
+            Err(source) => Err(ContentStoreError::ReadIndex {
+                path: index_path,
+                source,
+            }),
+        }
     }
 
     /// Only for exclusively engine-owned ingest files that will be unlinked, never modified.
@@ -110,25 +183,11 @@ impl ContentStore {
         self.ensure_layout_marker()?;
 
         let index_path = self.root.join("index.json");
-        let mut manifests = match ImageIndex::from_file(&index_path) {
-            Ok(index) => index.manifests().clone(),
-            Err(oci_spec::OciSpecError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                Vec::new()
-            }
-            Err(source) => {
-                return Err(ContentStoreError::ReadIndex {
-                    path: index_path,
-                    source,
-                });
-            }
-        };
-        manifests.retain(|descriptor| {
-            descriptor
-                .annotations()
-                .as_ref()
-                .and_then(|annotations| annotations.get(REFERENCE_ANNOTATION))
-                .is_none_or(|reference| reference != image.as_str())
-        });
+        let mut manifests = self
+            .read_index()?
+            .map(|index| index.manifests().clone())
+            .unwrap_or_default();
+        manifests.retain(|descriptor| !matches_reference(descriptor, image));
 
         let mut annotations = descriptor.annotations().clone().unwrap_or_default();
         annotations.insert(REFERENCE_ANNOTATION.to_owned(), image.as_str().to_owned());
@@ -136,7 +195,7 @@ impl ContentStore {
         manifests.push(descriptor);
 
         let index = ImageIndexBuilder::default()
-            .schema_version(2_u32)
+            .schema_version(SUPPORTED_INDEX_SCHEMA_VERSION)
             .manifests(manifests)
             .build()
             .map_err(ContentStoreError::BuildIndex)?;
@@ -154,6 +213,14 @@ impl ContentStore {
 
         atomic_write(&path, br#"{"imageLayoutVersion":"1.0.0"}"#)
     }
+}
+
+fn matches_reference(descriptor: &Descriptor, image: &ImageReference) -> bool {
+    descriptor
+        .annotations()
+        .as_ref()
+        .and_then(|annotations| annotations.get(REFERENCE_ANNOTATION))
+        .is_some_and(|reference| reference == image.as_str())
 }
 
 enum ImportMode {
@@ -377,6 +444,9 @@ pub enum ContentStoreError {
 
     #[error(transparent)]
     InvalidLayout(#[from] OciImageLayoutError),
+
+    #[error("multiple manifest entries found for image reference: {reference}")]
+    DuplicateEntries { reference: String },
 
     #[error("failed to parse image manifest: {0}")]
     InvalidManifest(#[source] oci_spec::OciSpecError),

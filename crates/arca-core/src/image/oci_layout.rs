@@ -9,7 +9,7 @@ use oci_spec::image::{
 use std::path::{Path, PathBuf};
 
 const SUPPORTED_LAYOUT_VERSION: &str = "1.0.0";
-const SUPPORTED_INDEX_SCHEMA_VERSION: u32 = 2;
+pub(super) const SUPPORTED_INDEX_SCHEMA_VERSION: u32 = 2;
 
 /// A validated OCI Image Layout, typically produced in temporary ingest storage.
 #[derive(Debug, Clone)]
@@ -69,11 +69,7 @@ impl OciImageLayout {
                 source,
             }
         })?;
-        if index.schema_version() != SUPPORTED_INDEX_SCHEMA_VERSION {
-            return Err(OciImageLayoutError::UnsupportedIndexSchemaVersion {
-                found: index.schema_version(),
-            });
-        }
+        validate_index_schema(&index)?;
         if index
             .media_type()
             .as_ref()
@@ -165,6 +161,15 @@ impl OciImageLayout {
         }
         Ok(descriptor)
     }
+}
+
+pub(super) fn validate_index_schema(index: &ImageIndex) -> Result<(), OciImageLayoutError> {
+    if index.schema_version() != SUPPORTED_INDEX_SCHEMA_VERSION {
+        return Err(OciImageLayoutError::UnsupportedIndexSchemaVersion {
+            found: index.schema_version(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn validate_manifest(

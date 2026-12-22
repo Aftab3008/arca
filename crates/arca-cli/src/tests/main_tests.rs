@@ -2,11 +2,11 @@ use super::{Cli, Command};
 use clap::Parser;
 
 #[test]
-fn pull_defaults_to_https_with_progress() {
-    let cli = Cli::try_parse_from(["arca", "pull", "alpine"]).unwrap();
-    assert!(matches!(cli.command, Command::Pull {
-        image, authfile: None, plain_http: false, quiet: false,
-    } if image == "alpine"));
+fn info_and_run_select_their_own_handlers() {
+    let info = Cli::try_parse_from(["arca", "info"]).unwrap();
+    assert!(matches!(info.command, Command::Info));
+    let run = Cli::try_parse_from(["arca", "run", "alpine"]).unwrap();
+    assert!(matches!(run.command, Command::Run(_)));
 }
 
 #[test]

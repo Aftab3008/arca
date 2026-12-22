@@ -1,6 +1,6 @@
 //! Run the real CLI against an isolated registry with no external tools in PATH.
 
-use arca_test_support::registry::{Blob, Image, LAYER, OCI, TestRegistry};
+use arca_test_support::registry::{BASIC_CREDENTIALS, Blob, Image, LAYER, OCI, TestRegistry};
 use nix::pty::{Winsize, openpty};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn pull(root: &Path, reference: &str) -> Command {
+fn arca(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_arca"));
     command
         .current_dir(root)
@@ -24,9 +24,14 @@ fn pull(root: &Path, reference: &str) -> Command {
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_STATE_HOME", root.join("state"))
-        .args(["pull", "--plain-http", reference])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    command
+}
+
+fn pull(root: &Path, reference: &str) -> Command {
+    let mut command = arca(root);
+    command.args(["pull", "--plain-http", reference]);
     command
 }
 
@@ -39,7 +44,7 @@ fn run(mut command: Command) -> Output {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("arca pull timed out");
+            panic!("arca timed out");
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -121,6 +126,56 @@ fn check_store(store: &Path, image: &Image, reference: &str) -> Vec<u8> {
     }
     assert!(store.join("ingest").read_dir().unwrap().next().is_none());
     index
+}
+
+#[test]
+fn run_acquires_with_registry_options_and_respects_pull_policy() {
+    let image = Image::new(OCI, LAYER.len());
+    let registry = TestRegistry::start(image.routes("test"), true);
+    let reference = registry.reference("test");
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let auth = json!({"auths": {(registry.address.to_string()): {"auth": BASIC_CREDENTIALS}}});
+    fs::write(root.join("auth.json"), auth.to_string()).unwrap();
+    let acquire = |args: &[&str]| {
+        let mut command = arca(root);
+        command
+            .args(["run", "--plain-http", "--authfile", "auth.json"])
+            .args(args)
+            .arg(&reference);
+        run(command)
+    };
+
+    let invalid = acquire(&["--pull=invalid"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    let missing = acquire(&["--pull=never"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("pulling is disabled"));
+    assert!(registry.requests.try_recv().is_err());
+
+    let first = acquire(&[]);
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(first.stdout, b"");
+    let log = String::from_utf8(first.stderr).unwrap();
+    assert!(log.contains("Resolving image manifest"));
+    assert!(log.contains("No container started"));
+    assert!(log.contains(&image.manifest.digest));
+    check_store(&root.join("data/arca/images"), &image, &reference);
+    assert!(registry.requests.try_iter().count() > 0);
+
+    for args in [&[][..], &["--pull=missing"], &["--pull=never"]] {
+        let cached = acquire(args);
+        assert!(cached.status.success(), "{cached:?}");
+        assert_eq!(cached.stdout, b"");
+        assert!(!String::from_utf8_lossy(&cached.stderr).contains("Resolving image manifest"));
+        assert!(registry.requests.try_recv().is_err());
+    }
+
+    let forced = acquire(&["--pull", "always", "-q"]);
+    assert!(forced.status.success(), "{forced:?}");
+    assert_eq!(forced.stdout, b"");
+    assert!(!String::from_utf8_lossy(&forced.stderr).contains("Resolving image manifest"));
+    assert!(registry.requests.try_recv().is_ok());
 }
 
 #[test]

@@ -10,6 +10,7 @@ pub use engine::{Engine, EngineError};
 pub use image::{
     BlobKind, ContentDigest, ContentDigestError, ContentStore, ContentStoreError, CredentialError,
     ImageReference, ImageReferenceError, OciImageLayout, OciImageLayoutError, PullOptions,
-    PullProgress, RegistryError, StoredImage,
+    PullPolicy, PullProgress, RegistryError, StoredImage,
 };
+
 pub use paths::{EnginePaths, EnginePathsError};

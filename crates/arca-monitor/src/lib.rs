@@ -22,12 +22,13 @@ pub struct ExitRecord {
     pub exited_at_unix_seconds: u64,
 }
 
+fn monitor_directory(runtime_root: &Path, container_id: &str) -> PathBuf {
+    runtime_root.join("monitors").join(container_id)
+}
+
 #[must_use]
 pub fn exit_record_path(runtime_root: &Path, container_id: &str) -> PathBuf {
-    runtime_root
-        .join("monitors")
-        .join(container_id)
-        .join(EXIT_RECORD_FILE)
+    monitor_directory(runtime_root, container_id).join(EXIT_RECORD_FILE)
 }
 
 /// Atomically writes a container exit record and synchronizes it to disk.
@@ -40,7 +41,7 @@ pub fn write_exit_record(
     runtime_root: &Path,
     record: &ExitRecord,
 ) -> Result<PathBuf, ExitRecordError> {
-    let directory = runtime_root.join("monitors").join(&record.container_id);
+    let directory = monitor_directory(runtime_root, &record.container_id);
     let destination = directory.join(EXIT_RECORD_FILE);
     std::fs::create_dir_all(&directory)?;
 

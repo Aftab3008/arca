@@ -1,10 +1,10 @@
 # Arca
 
-**Time-travel containers powered by Rust and selectable OCI runtimes.**
+**A daemonless, rootless-first Linux container engine written in Rust.**
 
-Arca is a daemonless, rootless-first Linux container engine that invokes `youki` by default or another compatible OCI executable. Its defining feature is filesystem history: stopped-container snapshots, timelines, non-destructive rollback, branching, and logical diffs.
+Arca aims to replace Docker or Podman for everyday Linux container workflows. It uses `youki` by default and supports other compatible OCI executables, including `crun` and `runc`. Filesystem history and time travel come after the core engine is stable.
 
-> Arca can pull images natively and supervise an existing non-interactive OCI bundle. Preparing a bundle from a stored image and exposing `arca run` are the next milestones.
+> **Today:** Arca can pull images and supervise an existing non-interactive OCI bundle. **Next:** `arca run` will prepare a bundle from a stored image and launch it through the monitor.
 
 ## Repository layout
 
@@ -15,19 +15,26 @@ arca/
 │       └── ci-cd.yml                    Validation, packages, and GitHub releases
 ├── crates/
 │   ├── arca-cli/
-│   │   └── src/main.rs                 `arca` command-line entry point
+│   │   ├── src/main.rs                 CLI parsing and exit status
+│   │   └── src/commands/               Command dispatch, handlers, and pull progress
 │   ├── arca-core/
 │   │   ├── src/lib.rs                  Public domain API boundary
-│   │   ├── src/engine/                 Engine operation orchestration
+│   │   ├── src/engine/mod.rs           Engine construction, accessors, and errors
+│   │   ├── src/engine/acquire.rs       Local resolution and pull policy
+│   │   ├── src/engine/pull.rs          Registry transfer and import orchestration
 │   │   ├── src/paths/                  XDG and storage path policy
 │   │   └── src/image/                  Pulling, OCI validation, and content store
 │   ├── arca-monitor/
-│   │   ├── src/lib.rs                  Durable monitor exit-state records
-│   │   └── src/main.rs                 Per-container lifecycle supervisor
+│   │   ├── src/main.rs                 Monitor arguments and runtime selection
+│   │   ├── src/supervisor.rs           Container lifecycle and cleanup
+│   │   ├── src/process.rs              Workload waiting and shell exit status
+│   │   └── src/lib.rs                  Atomic monitor exit records
 │   ├── arca-runtime/
 │   │   ├── examples/run_bundle.rs      External OCI lifecycle example
-│   │   ├── src/lib.rs                  External OCI runtime adapter
-│   │   └── src/tests/lib_tests.rs      Runtime adapter unit tests
+│   │   ├── src/lib.rs                  Runtime and managed container APIs
+│   │   ├── src/command.rs              OCI command construction and execution
+│   │   ├── src/config.rs               Executable and runtime root selection
+│   │   └── src/error.rs                Runtime errors
 │   └── arca-test-support/
 │       └── src/lib.rs                  Shared integration-test helpers
 ├── hack/                               Maintainer-only utilities
@@ -122,6 +129,18 @@ Without `--authfile`, `REGISTRY_AUTH_FILE` takes precedence over the default XDG
 
 Arca streams up to four distinct blobs at once into an isolated OCI layout, checks sizes and SHA-256 digests, and preserves the selected manifest bytes and media type. It then imports verified content, deduplicates stored blobs, atomically replaces `images/index.json`, and removes temporary ingest data. A per-store `index.lock` serializes reference updates across processes without serializing downloads. Import checks the selected manifest, image configuration, layer descriptors and reachable files; compressed layer diff IDs must still be verified at unpack time.
 
+## Image acquisition for `run` (in development)
+
+**`arca run` currently stops after image acquisition.** A successful exit means the image is available locally, not that a container ran. The CLI reports the image and digest on stderr and reserves stdout for the future workload.
+
+```bash
+arca run alpine                 # Use the exact local reference, or pull if missing
+arca run --pull=never alpine    # Local only; fail if absent
+arca run --pull=always alpine   # Pull even when already stored
+```
+
+`--pull=missing` is the default. A local lookup verifies the manifest size and digest; duplicate references or damaged metadata are errors, not reasons to pull. `--authfile`, `--plain-http`, and `--quiet` work as for `arca pull`. Explicit `arca pull` still always contacts the registry.
+
 ## Storage and state layout
 
 Arca separates short-lived runtime files, durable content, and durable operational state according to the [XDG base-directory specification](https://specifications.freedesktop.org/basedir-spec/latest/). These paths must reside on the VM's native Linux filesystem because container root filesystems, OverlayFS, and snapshots require Linux filesystem semantics.
@@ -186,13 +205,13 @@ The `package` matrix declares `needs: validate`, so no package build starts unle
 
 The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, downloads the pinned nFPM `2.49.0` binary for the runner architecture, verifies its SHA-256 checksum, uses [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it.
 
-To publish version `0.1.4`, first commit the version bump and merge or push it to `main`. Then tag the release commit on `main`:
+To publish version `0.1.5`, first commit the version bump and merge or push it to `main`. Then tag the release commit on `main`:
 
 ```bash
 git switch main
 git pull --ff-only origin main
-git tag -a v0.1.4 -m "Release v0.1.4"
-git push origin v0.1.4
+git tag -a v0.1.5 -m "Release v0.1.5"
+git push origin v0.1.5
 ```
 
 For tag builds, the validation gate verifies that the tagged commit belongs to `main` and that the tag equals `v` plus the Cargo package version. You can also start a run from **Actions → CI/CD → Run workflow**: select the tag to publish a release, or `main` to build packages as workflow artifacts only.
@@ -203,8 +222,8 @@ Package runtime dependencies include system CA certificates for HTTPS registry p
 
 ```bash
 cargo build --release --locked -p arca-cli -p arca-monitor
-ARCA_VERSION=0.1.4 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager deb --target dist/
-ARCA_VERSION=0.1.4 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager rpm --target dist/
+ARCA_VERSION=0.1.5 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager deb --target dist/
+ARCA_VERSION=0.1.5 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager rpm --target dist/
 ```
 
 Use `ARCA_PACKAGE_ARCH=arm64` on an ARM64 host.
@@ -225,16 +244,20 @@ cargo run -- info
 
 Destructive integration tests must use `/home/arca/arca-test-data` or set `ARCA_TEST_ROOT` to another path on a suitable local Linux filesystem.
 
-## Near-term milestones
+## Roadmap
 
-1. Implement local `ContentStore::resolve`, add `OciBundle` and wrap umoci to unpack a selected stored image into `snapshots/` and prepare a runtime bundle.
-2. Generate a non-interactive OCI `config.json` with the requested process arguments.
-3. Integrate monitor launch into `arca-core` and implement a foreground path such as `arca run docker.io/library/alpine:latest echo hello-from-arca`.
-4. Add SQLite reference metadata, durable operation journaling, garbage collection, and startup reconciliation.
-5. Implement immutable filesystem generations, stopped-container snapshots, timeline, non-destructive rollback, branching, and diff.
-6. Add rootless networking and reconcile network resources alongside processes, cgroups, mounts, and helper processes.
-7. Add detached containers, signal forwarding, attach, restart policy, health checks, and the monitor Unix control socket when lifecycle commands need to reach a running monitor.
-8. Add the external API and desktop timeline interface after the engine lifecycle and recovery model are stable.
+### First: a dependable general-purpose engine
+
+1. **Foreground `arca run`** — resolve locally, pull only on a miss, prepare an isolated writable rootfs and OCI bundle, launch the monitor and propagate the workload's exit status.
+2. **Lifecycle and recovery** — persist container identity, runtime selection and state; support create, start, list, inspect, wait, stop, restart and remove. Reconcile interrupted operations.
+3. **Supervision and interaction** — add detached execution, signal forwarding, logs, exec, attach, TTYs, health checks and restart policies.
+4. **Storage, isolation and networking** — support persistent writable layers, volumes, bind mounts, resource limits, rootless networks, DNS and published ports.
+5. **Image and application workflows** — manage, build, import, export and push images; define and test the supported CLI, API and Compose workflows against Docker and Podman.
+6. **Stabilize** — exercise upgrades, crash recovery, concurrent operations and long-running workloads on supported platforms and OCI runtimes. Publish tested compatibility and known differences, not a blanket drop-in compatibility claim.
+
+### Then: Arca-specific filesystem history
+
+Start versioned filesystem generations, stopped-container snapshots, timelines, non-destructive rollback, branching, logical diffs and the desktop timeline only after the engine passes the stability checks above. Ordinary writable storage and recovery belong to the core engine and are not deferred.
 
 ## Design constraints
 

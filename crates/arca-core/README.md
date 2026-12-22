@@ -10,11 +10,14 @@ use the types re-exported by `src/lib.rs`; external OCI runtime command handling
 src/
 ├── lib.rs                          Small public API and module boundary
 ├── engine/
-│   └── mod.rs                      Engine construction and pull orchestration
+│   ├── mod.rs                      Engine construction, accessors and errors
+│   ├── acquire.rs                  Policy-based local lookup and registry acquisition
+│   └── pull.rs                     Registry transfer and import orchestration
 ├── paths/
 │   └── mod.rs                      XDG roots and derived storage paths
 ├── image/
 │   ├── mod.rs                      Image module API and test registration
+│   ├── policy.rs                   Image acquisition policies
 │   ├── reference.rs                Registry image-reference domain type
 │   ├── digest.rs                   OCI SHA-256 content-digest domain type
 │   ├── oci_layout.rs               Temporary OCI Image Layout validation
@@ -39,20 +42,25 @@ They do not depend on internal paths such as `arca_core::image::store`.
 
 ### `engine`
 
-Coordinates services and owns operation sequencing. `Engine::pull_image` creates
+`Engine::ensure_image` applies `PullPolicy` before downloading. Local resolution
+runs on Tokio's blocking pool because it reads the index and verifies the manifest.
+Only a missing reference, not a storage error, allows `Missing` to fall back to a pull.
+
+`Engine::pull_image` creates
 isolated ingest storage, pulls a registry image with `oci-client`, and imports the
 validated OCI layout into the content store. The engine depends on `paths`, `image`, and
 `arca-runtime`; those modules do not depend on the engine.
 
 ### `paths`
 
-Owns XDG runtime, data, and state resolution and all derived Arca filesystem paths.
+Shares runtime root resolution with `arca-runtime` and owns XDG data, state and derived storage paths.
 It creates required directories but does not implement image or runtime operations.
 
 ### `image`
 
 Contains the complete image bounded context:
 
+- `policy`: defines `Always`, `Missing` (default), and `Never`;
 - `reference`: validates user-provided registry references;
 - `digest`: validates immutable SHA-256 content identities;
 - `oci_layout`: validates temporary OCI layouts;

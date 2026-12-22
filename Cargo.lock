@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "arca-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arca-core",
  "arca-test-support",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "arca-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arca-runtime",
  "arca-test-support",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "arca-monitor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arca-runtime",
  "arca-test-support",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "arca-runtime"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "arca-test-support"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "hex",
  "oci-spec",
