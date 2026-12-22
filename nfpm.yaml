@@ -30,11 +30,9 @@ overrides:
     depends:
       - libc6
       - libgcc-s1
-      - libseccomp2
       - ca-certificates
   rpm:
     depends:
       - glibc
       - libgcc
-      - libseccomp
       - ca-certificates

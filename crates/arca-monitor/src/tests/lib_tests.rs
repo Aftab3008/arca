@@ -1,4 +1,4 @@
-use arca_monitor::{ExitRecord, exit_record_path, write_exit_record};
+use super::{ExitRecord, exit_record_path, write_exit_record};
 
 #[test]
 fn exit_record_is_written_to_container_monitor_directory() {

@@ -7,6 +7,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
 
+#[cfg(test)]
+#[path = "tests/main_tests.rs"]
+mod main_tests;
+
 const MONITOR_ERROR_EXIT_CODE: u8 = 125;
 
 #[derive(Debug, Parser)]
@@ -25,6 +29,10 @@ struct Cli {
     #[arg(long)]
     runtime_root: Option<PathBuf>,
 
+    /// OCI executable (overrides `ARCA_RUNTIME`; default: youki).
+    #[arg(long)]
+    runtime: Option<PathBuf>,
+
     #[arg(long, default_value_t = false)]
     systemd_cgroup: bool,
 }
@@ -33,49 +41,40 @@ fn run() -> Result<ProcessExit, MonitorError> {
     let cli = Cli::parse();
     Runtime::validate_container_id(&cli.container_id)?;
 
-    let config = match cli.runtime_root {
+    let mut config = match cli.runtime_root {
         Some(root) => RuntimeConfig::new(root),
         None => RuntimeConfig::for_current_user()?,
     };
+    if let Some(executable) = cli.runtime {
+        config = config.with_executable(executable);
+    }
+    // The short-lived `create` process exits before `start`. Adopt its init
+    // process so waitpid returns the workload's status, not the CLI's status.
+    nix::sys::prctl::set_child_subreaper(true).map_err(MonitorError::Subreaper)?;
     let runtime = Runtime::new(config);
     let request = CreateContainerRequest::new(&cli.container_id, cli.bundle)
-        .with_systemd_cgroup(cli.systemd_cgroup)
-        .with_detach(true);
-    let mut container = runtime.create_container(request)?;
-    let init_pid = container.pid().ok_or(MonitorError::MissingInitPid)?;
+        .with_systemd_cgroup(cli.systemd_cgroup);
+    let container = runtime.create_container(request)?;
+    let init_pid = container.pid();
 
-    println!(
-        "created container {} with init PID {init_pid}",
-        container.id()
-    );
-    if let Err(error) = container.start() {
-        let _ = container.delete(true);
-        return Err(error.into());
-    }
-    println!("started container {}", container.id());
+    let result = (|| -> Result<_, MonitorError> {
+        container.start()?;
+        let process_exit = wait_for_exit(init_pid)?;
+        let record = ExitRecord {
+            container_id: cli.container_id,
+            init_pid,
+            exit_code: process_exit.exit_code,
+            signal: process_exit.signal,
+            core_dumped: process_exit.core_dumped,
+            exited_at_unix_seconds: unix_timestamp()?,
+        };
 
-    let process_exit = match wait_for_exit(init_pid) {
-        Ok(process_exit) => process_exit,
-        Err(error) => {
-            let _ = container.delete(true);
-            return Err(error);
-        }
-    };
-    let record = ExitRecord {
-        container_id: cli.container_id,
-        init_pid,
-        exit_code: process_exit.exit_code,
-        signal: process_exit.signal,
-        core_dumped: process_exit.core_dumped,
-        exited_at_unix_seconds: unix_timestamp()?,
-    };
-
-    let persist_result = write_exit_record(runtime.root(), &record);
-    let cleanup_result = container.delete(true);
-    let record_path = persist_result?;
-    cleanup_result?;
-
-    println!("container exit recorded at {}", record_path.display());
+        write_exit_record(runtime.root(), &record)?;
+        Ok(process_exit)
+    })();
+    let cleanup = container.delete(true);
+    let process_exit = result?;
+    cleanup?;
     Ok(process_exit)
 }
 
@@ -99,7 +98,11 @@ struct ProcessExit {
 
 fn wait_for_exit(pid: i32) -> Result<ProcessExit, MonitorError> {
     loop {
-        match waitpid(Pid::from_raw(pid), None)? {
+        let status = match waitpid(Pid::from_raw(pid), None) {
+            Err(nix::errno::Errno::EINTR) => continue,
+            result => result?,
+        };
+        match status {
             WaitStatus::Exited(_, exit_code) => {
                 return Ok(ProcessExit {
                     exit_code: Some(exit_code),
@@ -138,8 +141,8 @@ enum MonitorError {
     #[error(transparent)]
     Runtime(#[from] arca_runtime::RuntimeOperationError),
 
-    #[error("libcontainer did not report a container init PID")]
-    MissingInitPid,
+    #[error("failed to enable child subreaping: {0}")]
+    Subreaper(nix::errno::Errno),
 
     #[error("failed to wait for the container init process: {0}")]
     Wait(#[from] nix::errno::Errno),

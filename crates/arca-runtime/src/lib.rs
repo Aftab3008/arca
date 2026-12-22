@@ -1,11 +1,65 @@
-//! The private integration boundary between Arca and youki's `libcontainer`.
-//!
-//! Public types in this crate are Arca-owned so upstream runtime API changes do
-//! not propagate throughout the workspace.
+//! Synchronous adapter for youki and other runc-compatible OCI runtime CLIs.
 
-use std::path::{Path, PathBuf};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+};
 
-pub const LIBCONTAINER_VERSION: &str = "0.8.0";
+#[cfg(test)]
+#[path = "tests/lib_tests.rs"]
+mod lib_tests;
+
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    root: PathBuf,
+    executable: PathBuf,
+}
+
+impl RuntimeConfig {
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        let executable = env::var_os("ARCA_RUNTIME")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "youki".into());
+        Self {
+            root: root.into(),
+            executable: executable.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_executable(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.executable = executable.into();
+        self
+    }
+
+    /// Resolves Arca's per-user runtime directory.
+    ///
+    /// # Errors
+    /// Returns an error if neither XDG nor the login UID supplies a runtime root.
+    pub fn for_current_user() -> Result<Self, RuntimeConfigError> {
+        if let Some(root) = env::var_os("XDG_RUNTIME_DIR").filter(|root| !root.is_empty()) {
+            return Ok(Self::new(PathBuf::from(root).join("arca")));
+        }
+        let uid = fs::read_to_string("/proc/self/loginuid")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|uid| *uid != u32::MAX)
+            .ok_or(RuntimeConfigError::RuntimeDirectoryUnavailable)?;
+        Ok(Self::new(format!("/run/user/{uid}/arca")))
+    }
+
+    fn command(&self, systemd: bool, action: &str) -> Command {
+        let mut command = Command::new(&self.executable);
+        command.arg("--root").arg(&self.root);
+        if systemd {
+            command.arg("--systemd-cgroup");
+        }
+        command.arg(action);
+        command
+    }
+}
 
 #[derive(Debug)]
 pub struct Runtime {
@@ -23,65 +77,106 @@ impl Runtime {
         &self.config.root
     }
 
-    /// Validates a container ID using the same rules as `libcontainer`.
-    ///
-    /// Valid IDs are non-empty and contain only ASCII letters, digits, `_`,
-    /// `+`, `-`, or `.`. The special path components `.` and `..` are rejected.
-    /// This is syntactic validation only; it does not reserve the ID or check
-    /// whether a container with that ID already exists.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the ID cannot safely identify runtime state.
-    pub fn validate_container_id(container_id: &str) -> Result<(), InvalidContainerId> {
-        libcontainer::container::validate_id(container_id).map_err(|error| InvalidContainerId {
-            container_id: container_id.to_owned(),
-            reason: error.to_string(),
-        })
+    #[must_use]
+    pub fn executable(&self) -> &Path {
+        &self.config.executable
     }
 
-    /// Creates a container in the OCI `created` state.
+    /// # Errors
+    /// Reject path components, command options and Arca's monitor state directory.
+    pub fn validate_container_id(id: &str) -> Result<(), InvalidContainerId> {
+        if matches!(id, "" | "." | ".." | "monitors")
+            || id.starts_with('-')
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_+-.".contains(&b))
+        {
+            return Err(InvalidContainerId(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Creates a container, leaving its init process waiting for `start`.
+    /// A caller that will reap init must become a child subreaper before this call.
     ///
     /// # Errors
-    ///
-    /// Returns an error when the request is invalid, runtime storage cannot be
-    /// prepared, or `libcontainer` cannot create the container.
+    /// Returns an error for invalid input, failed runtime commands or an invalid PID file.
     pub fn create_container(
         &self,
         request: CreateContainerRequest,
     ) -> Result<ManagedContainer, RuntimeOperationError> {
         Self::validate_container_id(&request.container_id)?;
-
         let config_path = request.bundle.join("config.json");
         if !config_path.is_file() {
             return Err(RuntimeOperationError::MissingBundleConfig(config_path));
         }
-
-        std::fs::create_dir_all(self.root()).map_err(|source| {
-            RuntimeOperationError::CreateRuntimeRoot {
-                path: self.root().to_path_buf(),
-                source,
+        fs::create_dir_all(self.root())?;
+        let scratch = tempfile::Builder::new()
+            .prefix(".create-")
+            .tempdir_in(self.root())?;
+        let pid_file = scratch.path().join("init.pid");
+        let mut create = self.config.command(request.systemd_cgroup, "create");
+        create
+            .arg("--bundle")
+            .arg(&request.bundle)
+            .arg("--pid-file")
+            .arg(&pid_file)
+            .arg(&request.container_id);
+        // A failed create may mean that another monitor already owns this ID.
+        execute(&mut create, "create")?;
+        let pid = fs::read_to_string(&pid_file)
+            .map_err(RuntimeOperationError::Io)
+            .and_then(|text| {
+                text.trim()
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|pid| *pid > 0)
+                    .ok_or(RuntimeOperationError::InvalidPid)
+            });
+        let init_pid = match pid {
+            Ok(pid) => pid,
+            Err(error) => {
+                delete(&self.config, &request, true)?;
+                return Err(error);
             }
-        })?;
-
-        let builder = libcontainer::container::builder::ContainerBuilder::new(
-            request.container_id,
-            libcontainer::syscall::syscall::SyscallType::default(),
-        )
-        .with_root_path(self.root())
-        .map_err(|error| RuntimeOperationError::libcontainer("configure runtime root", error))?
-        .validate_id()
-        .map_err(|error| RuntimeOperationError::libcontainer("validate container ID", error))?;
-
-        let (container, _foreground_pty) = builder
-            .as_init(request.bundle)
-            .with_systemd(request.systemd_cgroup)
-            .with_detach(request.detach)
-            .build()
-            .map_err(|error| RuntimeOperationError::libcontainer("create container", error))?;
-
-        Ok(ManagedContainer { inner: container })
+        };
+        Ok(ManagedContainer {
+            config: self.config.clone(),
+            request,
+            init_pid,
+        })
     }
+}
+
+fn execute(command: &mut Command, action: &'static str) -> Result<(), RuntimeOperationError> {
+    let executable = PathBuf::from(command.get_program());
+    let status = command
+        .status()
+        .map_err(|source| RuntimeOperationError::Launch {
+            executable: executable.clone(),
+            action,
+            source,
+        })?;
+    if !status.success() {
+        return Err(RuntimeOperationError::Failed {
+            executable,
+            action,
+            status,
+        });
+    }
+    Ok(())
+}
+
+fn delete(
+    config: &RuntimeConfig,
+    request: &CreateContainerRequest,
+    force: bool,
+) -> Result<(), RuntimeOperationError> {
+    let mut command = config.command(request.systemd_cgroup, "delete");
+    if force {
+        command.arg("--force");
+    }
+    execute(command.arg(&request.container_id), "delete")
 }
 
 #[derive(Debug)]
@@ -89,7 +184,6 @@ pub struct CreateContainerRequest {
     container_id: String,
     bundle: PathBuf,
     systemd_cgroup: bool,
-    detach: bool,
 }
 
 impl CreateContainerRequest {
@@ -99,7 +193,6 @@ impl CreateContainerRequest {
             container_id: container_id.into(),
             bundle: bundle.into(),
             systemd_cgroup: false,
-            detach: true,
         }
     }
 
@@ -108,82 +201,37 @@ impl CreateContainerRequest {
         self.systemd_cgroup = enabled;
         self
     }
-
-    #[must_use]
-    pub const fn with_detach(mut self, detach: bool) -> Self {
-        self.detach = detach;
-        self
-    }
 }
 
 #[derive(Debug)]
 pub struct ManagedContainer {
-    inner: libcontainer::container::Container,
+    config: RuntimeConfig,
+    request: CreateContainerRequest,
+    init_pid: i32,
 }
 
 impl ManagedContainer {
     #[must_use]
     pub fn id(&self) -> &str {
-        self.inner.id()
+        &self.request.container_id
     }
 
     #[must_use]
-    pub fn pid(&self) -> Option<i32> {
-        self.inner.pid().map(nix::unistd::Pid::as_raw)
+    pub const fn pid(&self) -> i32 {
+        self.init_pid
     }
 
-    /// Starts the container's configured workload.
-    ///
     /// # Errors
-    ///
-    /// Returns an error when `libcontainer` cannot start the container.
-    pub fn start(&mut self) -> Result<(), RuntimeOperationError> {
-        self.inner
-            .start()
-            .map_err(|error| RuntimeOperationError::libcontainer("start container", error))
+    /// Returns an error when the selected runtime cannot start the container.
+    pub fn start(&self) -> Result<(), RuntimeOperationError> {
+        let mut command = self.config.command(self.request.systemd_cgroup, "start");
+        execute(command.arg(self.id()), "start")
     }
 
-    /// Deletes runtime state and optionally forces cleanup of a live container.
-    ///
     /// # Errors
-    ///
-    /// Returns an error when `libcontainer` cannot delete the container.
-    pub fn delete(&mut self, force: bool) -> Result<(), RuntimeOperationError> {
-        self.inner
-            .delete(force)
-            .map_err(|error| RuntimeOperationError::libcontainer("delete container", error))
-    }
-}
-
-#[derive(Debug)]
-pub struct RuntimeConfig {
-    root: PathBuf,
-}
-
-impl RuntimeConfig {
-    #[must_use]
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    /// Resolves Arca's runtime root according to the XDG base-directory rules.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if neither `XDG_RUNTIME_DIR` nor the login user ID can
-    /// be used to construct the path.
-    pub fn for_current_user() -> Result<Self, RuntimeConfigError> {
-        if let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") {
-            return Ok(Self::new(PathBuf::from(root).join("arca")));
-        }
-
-        let uid = std::fs::read_to_string("/proc/self/loginuid")
-            .ok()
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .filter(|uid| *uid != u32::MAX)
-            .ok_or(RuntimeConfigError::RuntimeDirectoryUnavailable)?;
-
-        Ok(Self::new(format!("/run/user/{uid}/arca")))
+    /// Returns an error when the selected runtime cannot remove the container.
+    pub fn delete(&self, force: bool) -> Result<(), RuntimeOperationError> {
+        delete(&self.config, &self.request, force)
     }
 }
 
@@ -194,39 +242,31 @@ pub enum RuntimeConfigError {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("invalid container ID {container_id:?}: {reason}")]
-pub struct InvalidContainerId {
-    container_id: String,
-    reason: String,
-}
+#[error("invalid or reserved container ID {0:?}")]
+pub struct InvalidContainerId(String);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeOperationError {
     #[error(transparent)]
     InvalidContainerId(#[from] InvalidContainerId),
-
     #[error("OCI bundle does not contain {0}")]
     MissingBundleConfig(PathBuf),
-
-    #[error("failed to create runtime root {path}: {source}")]
-    CreateRuntimeRoot {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
+    #[error("failed to prepare runtime storage or read init PID: {0}")]
+    Io(#[from] io::Error),
+    #[error("OCI runtime did not write a positive init PID")]
+    InvalidPid,
+    #[error(
+        "cannot execute {executable} {action}: {source}; install the runtime or set ARCA_RUNTIME"
+    )]
+    Launch {
+        executable: PathBuf,
+        action: &'static str,
+        source: io::Error,
     },
-
-    #[error("libcontainer failed to {operation}: {reason}")]
-    Libcontainer {
-        operation: &'static str,
-        reason: String,
+    #[error("{executable} {action} failed: {status}")]
+    Failed {
+        executable: PathBuf,
+        action: &'static str,
+        status: ExitStatus,
     },
-}
-
-impl RuntimeOperationError {
-    fn libcontainer(operation: &'static str, error: impl std::fmt::Display) -> Self {
-        Self::Libcontainer {
-            operation,
-            reason: error.to_string(),
-        }
-    }
 }

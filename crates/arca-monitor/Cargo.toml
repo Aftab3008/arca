@@ -19,7 +19,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[[test]]
+name = "rootless_runtime"
+path = "../../tests/rootless_runtime.rs"
+
 [dev-dependencies]
+arca-test-support.workspace = true
+nix = { workspace = true, features = ["user"] }
 tempfile.workspace = true
 
 [lints]

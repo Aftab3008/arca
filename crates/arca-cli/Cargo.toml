@@ -15,7 +15,18 @@ arca-core.workspace = true
 clap.workspace = true
 indicatif.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "net", "time"] }
+
+[[test]]
+name = "native_pull"
+path = "../../tests/native_pull.rs"
+
+[dev-dependencies]
+arca-test-support.workspace = true
+nix = { workspace = true, features = ["term"] }
+regex = "1"
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

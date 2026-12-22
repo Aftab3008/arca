@@ -14,12 +14,17 @@ pub use registry_auth::CredentialError;
 pub use store::{ContentStore, ContentStoreError, StoredImage};
 
 #[cfg(test)]
+#[path = "../tests/digest_tests.rs"]
 mod digest_tests;
 #[cfg(test)]
+#[path = "../tests/oci_layout_tests.rs"]
 mod oci_layout_tests;
 #[cfg(test)]
+#[path = "../tests/reference_tests.rs"]
 mod reference_tests;
 #[cfg(test)]
+#[path = "../tests/registry_tests.rs"]
 mod registry_tests;
 #[cfg(test)]
+#[path = "../tests/store_tests.rs"]
 mod store_tests;

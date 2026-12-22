@@ -1,5 +1,11 @@
 use crate::{ContentDigest, ContentDigestError};
-use oci_spec::image::{ImageIndex, OciLayout};
+use oci_client::manifest::{
+    IMAGE_CONFIG_MEDIA_TYPE, IMAGE_DOCKER_CONFIG_MEDIA_TYPE, IMAGE_DOCKER_LAYER_GZIP_MEDIA_TYPE,
+    IMAGE_DOCKER_LAYER_TAR_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE, OCI_IMAGE_MEDIA_TYPE,
+};
+use oci_spec::image::{
+    Descriptor, ImageConfiguration, ImageIndex, ImageManifest, MediaType, OciLayout,
+};
 use std::path::{Path, PathBuf};
 
 const SUPPORTED_LAYOUT_VERSION: &str = "1.0.0";
@@ -9,15 +15,16 @@ const SUPPORTED_INDEX_SCHEMA_VERSION: u32 = 2;
 #[derive(Debug, Clone)]
 pub struct OciImageLayout {
     path: PathBuf,
+    index: ImageIndex,
     manifest_digests: Vec<ContentDigest>,
 }
 
 impl OciImageLayout {
     /// Opens and validates an OCI Image Layout.
     ///
-    /// Validation covers the layout marker, image index, top-level manifest
-    /// descriptors, and the presence and declared size of each referenced blob.
-    /// Content hashes are verified when blobs are imported into the content store.
+    /// Snapshots the index after checking the layout marker and the presence and
+    /// declared size of top-level manifests. Import verifies the selected image's
+    /// contents and the hashes of all reachable blobs.
     ///
     /// # Errors
     ///
@@ -67,6 +74,15 @@ impl OciImageLayout {
                 found: index.schema_version(),
             });
         }
+        if index
+            .media_type()
+            .as_ref()
+            .is_some_and(|ty| *ty != MediaType::ImageIndex)
+        {
+            return Err(OciImageLayoutError::InvalidImage(
+                "expected an OCI image index",
+            ));
+        }
         if index.manifests().is_empty() {
             return Err(OciImageLayoutError::EmptyImageIndex);
         }
@@ -81,16 +97,22 @@ impl OciImageLayout {
                 }
             })?;
             let blob_path = blobs_dir.join(digest.algorithm()).join(digest.encoded());
-            if !blob_path.is_file() {
+            let metadata = std::fs::symlink_metadata(&blob_path).map_err(|source| {
+                if source.kind() == std::io::ErrorKind::NotFound {
+                    OciImageLayoutError::MissingManifestBlob {
+                        path: blob_path.clone(),
+                    }
+                } else {
+                    OciImageLayoutError::InspectManifestBlob {
+                        path: blob_path.clone(),
+                        source,
+                    }
+                }
+            })?;
+            if !metadata.is_file() {
                 return Err(OciImageLayoutError::MissingManifestBlob { path: blob_path });
             }
-
-            let actual_size = std::fs::metadata(&blob_path)
-                .map_err(|source| OciImageLayoutError::InspectManifestBlob {
-                    path: blob_path.clone(),
-                    source,
-                })?
-                .len();
+            let actual_size = metadata.len();
             if actual_size != descriptor.size() {
                 return Err(OciImageLayoutError::ManifestBlobSizeMismatch {
                     path: blob_path,
@@ -104,6 +126,7 @@ impl OciImageLayout {
 
         Ok(Self {
             path,
+            index,
             manifest_digests,
         })
     }
@@ -128,11 +151,90 @@ impl OciImageLayout {
         &self.manifest_digests
     }
 
-    pub(crate) fn index(&self) -> Result<ImageIndex, OciImageLayoutError> {
-        let path = self.index_path();
-        ImageIndex::from_file(&path)
-            .map_err(|source| OciImageLayoutError::InvalidImageIndex { path, source })
+    pub(super) fn single_manifest(&self) -> Result<&Descriptor, OciImageLayoutError> {
+        let [descriptor] = self.index.manifests().as_slice() else {
+            return Err(OciImageLayoutError::AmbiguousImageIndex);
+        };
+        if !matches!(
+            descriptor.media_type().as_ref(),
+            OCI_IMAGE_MEDIA_TYPE | IMAGE_MANIFEST_MEDIA_TYPE
+        ) {
+            return Err(OciImageLayoutError::InvalidImage(
+                "expected an image manifest descriptor",
+            ));
+        }
+        Ok(descriptor)
     }
+}
+
+pub(super) fn validate_manifest(
+    descriptor: &Descriptor,
+    manifest: &ImageManifest,
+) -> Result<(), OciImageLayoutError> {
+    use OciImageLayoutError::InvalidImage;
+
+    if manifest.schema_version() != 2
+        || manifest.artifact_type().is_some()
+        || manifest
+            .media_type()
+            .as_ref()
+            .is_some_and(|ty| ty != descriptor.media_type())
+    {
+        return Err(InvalidImage("expected a matching schema 2 image manifest"));
+    }
+    if !matches!(
+        manifest.config().media_type().as_ref(),
+        IMAGE_CONFIG_MEDIA_TYPE | IMAGE_DOCKER_CONFIG_MEDIA_TYPE
+    ) {
+        return Err(InvalidImage("unsupported image configuration media type"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_config(
+    descriptor: &Descriptor,
+    manifest: &ImageManifest,
+    config: &ImageConfiguration,
+) -> Result<(), OciImageLayoutError> {
+    use OciImageLayoutError::InvalidImage;
+
+    if descriptor.platform().as_ref().is_some_and(|platform| {
+        platform.os() != config.os() || platform.architecture() != config.architecture()
+    }) {
+        return Err(InvalidImage(
+            "image configuration does not match the descriptor platform",
+        ));
+    }
+    let rootfs = config.rootfs();
+    if rootfs.typ() != "layers" || rootfs.diff_ids().len() != manifest.layers().len() {
+        return Err(InvalidImage(
+            "expected rootfs type layers and one diff ID per layer",
+        ));
+    }
+    for (layer, id) in manifest.layers().iter().zip(rootfs.diff_ids()) {
+        let digest = ContentDigest::parse(id).map_err(OciImageLayoutError::InvalidDiffId)?;
+        // Compressed layer digests identify different bytes; verify their diff IDs at unpack.
+        let compressed = match layer.media_type() {
+            MediaType::ImageLayer | MediaType::ImageLayerNonDistributable => false,
+            MediaType::ImageLayerGzip
+            | MediaType::ImageLayerZstd
+            | MediaType::ImageLayerNonDistributableGzip
+            | MediaType::ImageLayerNonDistributableZstd => true,
+            MediaType::Other(ty) => match ty.as_str() {
+                IMAGE_DOCKER_LAYER_TAR_MEDIA_TYPE => false,
+                IMAGE_DOCKER_LAYER_GZIP_MEDIA_TYPE
+                | "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip" => true,
+                _ => return Err(InvalidImage("unsupported image layer media type")),
+            },
+            _ => return Err(InvalidImage("unsupported image layer media type")),
+        };
+        if !compressed && digest.as_str() != layer.digest().as_ref() {
+            return Err(InvalidImage(
+                "uncompressed layer digest does not match its diff ID",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -168,6 +270,15 @@ pub enum OciImageLayoutError {
 
     #[error("OCI image index does not contain any manifests")]
     EmptyImageIndex,
+
+    #[error("image import requires exactly one manifest descriptor")]
+    AmbiguousImageIndex,
+
+    #[error("invalid image: {0}")]
+    InvalidImage(&'static str),
+
+    #[error("invalid image layer diff ID: {0}")]
+    InvalidDiffId(#[source] ContentDigestError),
 
     #[error("invalid manifest digest {digest:?}: {source}")]
     InvalidManifestDigest {

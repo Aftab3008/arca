@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+#[path = "tests/lib_tests.rs"]
+mod lib_tests;
+
 pub const EXIT_RECORD_FILE: &str = "exit.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

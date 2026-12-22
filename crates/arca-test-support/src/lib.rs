@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+pub mod registry;
+
 /// Returns the external directory reserved for destructive integration tests.
 #[must_use]
 pub fn integration_test_root() -> PathBuf {

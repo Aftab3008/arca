@@ -15,7 +15,7 @@ Arca is developed and executed inside a headless Ubuntu VM. Zed runs on the host
 - Integration-test storage: `/home/arca/arca-test-data`
 - Clean snapshot: `clean-dev-environment`
 - Optional youki reference checkout: `/home/arca/src/youki`
-- Validated `libcontainer` version: `0.8.0`
+- Install `youki` separately or select `ARCA_RUNTIME=crun` for bundle tests.
 
 The cloud-init source is in `infra/cloud-init/`. It contains a public SSH key, not a private key.
 
@@ -73,10 +73,10 @@ virsh --connect qemu:///system domifaddr arca-dev --source agent
 ssh arca-dev 'stat -fc %T /sys/fs/cgroup'
 ssh arca-dev 'unshare --user --map-root-user id'
 ssh arca-dev 'podman run --rm docker.io/library/alpine:latest echo rootless-container-ok'
-ssh arca-dev 'cd /home/arca/src/youki && cargo check -p libcontainer'
+ssh arca-dev 'crun --version'
 ```
 
-The environment has already passed all four checks.
+When using the default runtime, check `youki --version` as well.
 
 ## Storage rules
 

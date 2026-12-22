@@ -38,13 +38,7 @@ jobs:
           sudo apt-get install --yes \
             build-essential \
             jq \
-            libdbus-1-dev \
-            libelf-dev \
-            libseccomp-dev \
-            libsystemd-dev \
-            pkg-config \
-            protobuf-compiler \
-            zlib1g-dev
+            pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -97,15 +91,8 @@ jobs:
             curl \
             file \
             jq \
-            libdbus-1-dev \
-            libelf-dev \
-            libseccomp-dev \
-            libsystemd-dev \
             pkg-config \
-            protobuf-compiler \
-            python3 \
-            rpm \
-            zlib1g-dev
+            rpm
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -125,7 +112,7 @@ jobs:
           test "$(target/release/arca --version)" = "arca ${ARCA_VERSION}"
           target/release/arca-monitor --version
           file target/release/arca target/release/arca-monitor
-          python3 tests/native-pull.py target/release/arca
+          cargo test --release --locked -p arca-cli --test native_pull
 
       - name: Install nFPM
         env:

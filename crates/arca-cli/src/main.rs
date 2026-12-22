@@ -5,6 +5,10 @@ use std::{path::PathBuf, sync::Mutex};
 mod pull_progress;
 use pull_progress::PullReporter;
 
+#[cfg(test)]
+#[path = "tests/main_tests.rs"]
+mod main_tests;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "arca",
@@ -19,7 +23,6 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Info,
-    /// Pulls an image from a container registry.
     Pull {
         /// Registry image reference, for example docker.io/library/alpine:latest.
         image: String,
@@ -35,8 +38,17 @@ enum Command {
     },
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), CliError> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("arca: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), CliError> {
     let cli = Cli::parse();
     let engine = Engine::new()?;
 
@@ -44,7 +56,7 @@ async fn main() -> Result<(), CliError> {
         Command::Info => {
             println!("Arca {}", env!("CARGO_PKG_VERSION"));
             println!("runtime root: {}", engine.runtime_root().display());
-            println!("libcontainer version: {}", engine.libcontainer_version());
+            println!("OCI runtime: {}", engine.runtime_executable().display());
         }
         Command::Pull {
             image,
@@ -57,18 +69,19 @@ async fn main() -> Result<(), CliError> {
                 auth_file: authfile,
                 plain_http,
             };
+            let executor = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
             let stored = if quiet {
-                engine.pull_image_with_options(&image, &options).await?
+                executor.block_on(engine.pull_image_with_options(&image, &options))?
             } else {
                 let reporter = Mutex::new(PullReporter::new());
-                engine
-                    .pull_image_with_progress(&image, &options, &|event| {
-                        reporter
-                            .lock()
-                            .expect("pull reporter poisoned")
-                            .report(event);
-                    })
-                    .await?
+                executor.block_on(engine.pull_image_with_progress(&image, &options, &|event| {
+                    reporter
+                        .lock()
+                        .expect("pull reporter poisoned")
+                        .report(event);
+                }))?
             };
             println!("pulled {}", stored.reference().as_str());
             println!("digest: {}", stored.manifest_digest());
@@ -80,6 +93,8 @@ async fn main() -> Result<(), CliError> {
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
+    #[error("could not initialize registry I/O: {0}")]
+    RegistryIo(#[from] std::io::Error),
     #[error(transparent)]
     ImageReference(#[from] ImageReferenceError),
 

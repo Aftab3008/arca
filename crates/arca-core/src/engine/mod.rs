@@ -24,9 +24,10 @@ impl Engine {
         let paths = EnginePaths::initialize_for_current_user()?;
         let config = RuntimeConfig::new(paths.runtime_root());
         let content_store = ContentStore::new(paths.images_dir());
+        let runtime = Runtime::new(config);
 
         Ok(Self {
-            runtime: Runtime::new(config),
+            runtime,
             paths,
             content_store,
         })
@@ -81,7 +82,7 @@ impl Engine {
         let content_store = self.content_store.clone();
         let image = image.clone();
         tokio::task::spawn_blocking(move || {
-            let stored = content_store.import_layout(&image, &layout);
+            let stored = content_store.import_ingest(&image, &layout);
             drop(ingest);
             stored
         })
@@ -100,8 +101,8 @@ impl Engine {
     }
 
     #[must_use]
-    pub const fn libcontainer_version(&self) -> &'static str {
-        arca_runtime::LIBCONTAINER_VERSION
+    pub fn runtime_executable(&self) -> &Path {
+        self.runtime.executable()
     }
 }
 

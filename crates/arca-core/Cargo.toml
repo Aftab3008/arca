@@ -11,6 +11,7 @@ arca-runtime.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+nix = { workspace = true, features = ["fs"] }
 oci-client.workspace = true
 oci-spec.workspace = true
 serde_json.workspace = true
@@ -20,6 +21,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 
 [dev-dependencies]
+arca-test-support.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 
 [lints]

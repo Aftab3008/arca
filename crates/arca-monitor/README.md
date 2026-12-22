@@ -14,7 +14,7 @@ validate request
 → force-clean runtime state
 ```
 
-Run it against an existing OCI bundle:
+Run it against an existing non-interactive OCI bundle (`process.terminal: false`). Install `youki` or select a compatible executable with `--runtime crun`, `--runtime runc`, or `ARCA_RUNTIME=/absolute/path`. The flag takes precedence. The monitor becomes a Linux child subreaper before create so it can wait on the workload rather than the runtime command. The executable must support `--root`, `create --bundle ... --pid-file ... ID`, `start ID` and `delete --force ID`, and leave the init process waitable by the monitor.
 
 ```bash
 cargo run -p arca-monitor -- \
@@ -43,4 +43,4 @@ This milestone deliberately does not yet provide detached launch, a Unix control
 socket, attach/TTY forwarding, log persistence, signal forwarding, health checks,
 restart policy, network-helper supervision, or startup reconciliation. Those
 features must build on the monitor as the single owner of runtime lifecycle
-mutations rather than calling `libcontainer` concurrently from the CLI.
+mutations rather than invoking the OCI runtime concurrently from the CLI.

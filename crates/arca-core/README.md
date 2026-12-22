@@ -1,7 +1,7 @@
 # arca-core
 
 `arca-core` owns Arca's engine orchestration and domain model. Higher-level clients
-use the types re-exported by `src/lib.rs`; low-level youki types remain isolated in
+use the types re-exported by `src/lib.rs`; external OCI runtime command handling stays in
 `arca-runtime`.
 
 ## Source layout
@@ -12,22 +12,16 @@ src/
 ├── engine/
 │   └── mod.rs                      Engine construction and pull orchestration
 ├── paths/
-│   ├── mod.rs                      XDG roots and derived storage paths
-│   └── tests.rs                    Path derivation and directory tests
-└── image/
-    ├── mod.rs                      Image module API and test registration
-    ├── reference.rs                Registry image-reference domain type
-    ├── reference_tests.rs
-    ├── digest.rs                   OCI SHA-256 content-digest domain type
-    ├── digest_tests.rs
-    ├── oci_layout.rs               Temporary OCI Image Layout validation
-    ├── oci_layout_tests.rs
-    ├── registry.rs                 Native registry-to-OCI transfer
-    ├── registry_tests.rs
-    ├── registry_auth.rs            Inline registry credential lookup
-    ├── registry_auth_tests.rs
-    ├── store.rs                    Verified, content-addressed blob storage
-    └── store_tests.rs
+│   └── mod.rs                      XDG roots and derived storage paths
+├── image/
+│   ├── mod.rs                      Image module API and test registration
+│   ├── reference.rs                Registry image-reference domain type
+│   ├── digest.rs                   OCI SHA-256 content-digest domain type
+│   ├── oci_layout.rs               Temporary OCI Image Layout validation
+│   ├── registry.rs                 Native registry-to-OCI transfer
+│   ├── registry_auth.rs            Inline registry credential lookup
+│   └── store.rs                    Verified, content-addressed blob storage
+└── tests/                          Unit tests named <module>_tests.rs
 ```
 
 ## Module responsibilities
@@ -66,8 +60,8 @@ Contains the complete image bounded context:
 - `registry_auth`: resolves inline credentials without invoking helpers;
 - `store`: verifies, deduplicates, and indexes durable image content.
 
-Tests remain separate source files next to the implementation they cover. They are
-registered with `#[cfg(test)]`, so they are excluded from production builds.
+Unit tests live in `src/tests/` (for example, `store_tests.rs`). `#[cfg(test)]`
+and `#[path]` register them inside the relevant module without exposing private APIs.
 
 ## Dependency direction
 
@@ -85,7 +79,7 @@ engine
     │   └── store
     └── arca-runtime
             ↓
-      libcontainer
+      OCI executable (via the monitor for lifecycle operations)
 ```
 
 Keep orchestration in `engine`, reusable image behavior in `image`, and filesystem

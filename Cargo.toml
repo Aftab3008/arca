@@ -10,7 +10,7 @@ members = [
 default-members = ["crates/arca-cli"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -21,7 +21,6 @@ clap = { version = "4.5", features = ["derive"] }
 futures-util = "0.3"
 hex = "0.4"
 indicatif = { version = "0.18.6", default-features = false, features = ["unicode-width"] }
-libcontainer = "=0.8.0"
 nix = { version = "0.31", features = ["process", "signal"] }
 oci-client = { version = "0.18", default-features = false, features = ["rustls-tls"] }
 oci-spec = "0.10"
@@ -34,6 +33,7 @@ tokio = "1"
 
 arca-core = { path = "crates/arca-core" }
 arca-runtime = { path = "crates/arca-runtime" }
+arca-test-support = { path = "crates/arca-test-support" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

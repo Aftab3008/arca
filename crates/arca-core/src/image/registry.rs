@@ -9,11 +9,11 @@ use oci_client::{
     errors::{OciDistributionError, OciErrorCode},
     manifest::{
         IMAGE_DOCKER_CONFIG_MEDIA_TYPE, IMAGE_MANIFEST_LIST_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE,
-        OCI_IMAGE_INDEX_MEDIA_TYPE, OCI_IMAGE_MEDIA_TYPE, OciManifest,
+        ImageIndexEntry, OCI_IMAGE_INDEX_MEDIA_TYPE, OCI_IMAGE_MEDIA_TYPE, OciManifest,
     },
     secrets::RegistryAuth,
 };
-use oci_spec::image::{Descriptor, ImageIndexBuilder, MediaType};
+use oci_spec::image::{Descriptor, ImageIndexBuilder, MediaType, Platform};
 use std::{
     collections::{HashMap, hash_map::Entry},
     io,
@@ -29,7 +29,8 @@ const MANIFEST_TYPES: &[&str] = &[
     IMAGE_MANIFEST_LIST_MEDIA_TYPE,
 ];
 const MAX_PARALLEL_BLOBS: usize = 4;
-const MAX_INDEX_DEPTH: usize = 8;
+// Bound total requests, including siblings of nested platform-less indexes.
+const MAX_INDEX_FOLLOWS: usize = 8;
 
 /// Controls credential lookup and registry transport for a pull.
 #[derive(Debug, Default, Clone)]
@@ -154,8 +155,9 @@ async fn resolve_manifest(
     let mut current = reference.clone();
     let mut expected: Option<(ContentDigest, u64, String)> = None;
 
+    let mut pending = Vec::new();
     // Resolve a tag once. Every subsequent manifest is fetched by a verified digest.
-    for _ in 0..=MAX_INDEX_DEPTH {
+    for _ in 0..=MAX_INDEX_FOLLOWS {
         let (bytes, digest) = client
             .pull_manifest_raw(&current, auth, MANIFEST_TYPES)
             .await
@@ -200,13 +202,16 @@ async fn resolve_manifest(
                         }
                     }
                 }
+                let mut descriptor =
+                    Descriptor::new(MediaType::from(media_type), size, digest.into_oci());
+                // The resolver selects the host OS/arch. Carry that constraint into
+                // import so the downloaded config must agree with the selection.
+                if expected.is_some() {
+                    descriptor.set_platform(Some(Platform::default()));
+                }
                 return Ok(ResolvedManifest {
                     bytes: bytes.to_vec(),
-                    descriptor: Descriptor::new(
-                        MediaType::from(media_type),
-                        size,
-                        digest.into_oci(),
-                    ),
+                    descriptor,
                     blobs,
                 });
             }
@@ -218,17 +223,7 @@ async fn resolve_manifest(
                     &[OCI_IMAGE_INDEX_MEDIA_TYPE, IMAGE_MANIFEST_LIST_MEDIA_TYPE],
                     OCI_IMAGE_INDEX_MEDIA_TYPE,
                 )?;
-                let selected = current_platform_resolver(&index.manifests)
-                    .and_then(|digest| {
-                        index
-                            .manifests
-                            .into_iter()
-                            .find(|entry| entry.digest == digest)
-                    })
-                    .ok_or(RegistryError::PlatformNotFound {
-                        os: std::env::consts::OS,
-                        arch: std::env::consts::ARCH,
-                    })?;
+                let selected = select_manifest(index.manifests, &mut pending)?;
                 let digest = ContentDigest::parse(selected.digest)?;
                 let size = descriptor_size(&digest, selected.size)?;
                 current = reference.clone_with_digest(digest.to_string());
@@ -237,6 +232,40 @@ async fn resolve_manifest(
         }
     }
     Err(RegistryError::IndexDepth)
+}
+
+fn select_manifest(
+    entries: Vec<ImageIndexEntry>,
+    pending: &mut Vec<ImageIndexEntry>,
+) -> Result<ImageIndexEntry, RegistryError> {
+    if let Some(digest) = current_platform_resolver(&entries) {
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.digest == digest && entry.platform.is_some())
+        {
+            return Ok(entry.clone());
+        }
+    }
+    // A child index can contain many platforms and have no platform of its own.
+    // Keep siblings to try if an earlier index has no matching host entry.
+    let start = pending.len();
+    pending.extend(
+        entries
+            .into_iter()
+            .filter(|entry| {
+                entry.platform.is_none()
+                    && matches!(
+                        entry.media_type.as_str(),
+                        OCI_IMAGE_INDEX_MEDIA_TYPE | IMAGE_MANIFEST_LIST_MEDIA_TYPE
+                    )
+            })
+            .take(MAX_INDEX_FOLLOWS - start),
+    );
+    pending[start..].reverse();
+    pending.pop().ok_or(RegistryError::PlatformNotFound {
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+    })
 }
 
 fn validate_manifest<'a>(
@@ -389,7 +418,7 @@ pub enum RegistryError {
         os: &'static str,
         arch: &'static str,
     },
-    #[error("image index nesting exceeds the supported depth")]
+    #[error("image index traversal exceeds the supported request limit")]
     IndexDepth,
     #[error(transparent)]
     Digest(#[from] ContentDigestError),

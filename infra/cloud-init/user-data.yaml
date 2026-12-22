@@ -54,6 +54,7 @@ packages:
   - rsync
   - unzip
   - podman
+  - crun
   - umoci
   - sqlite3
   - libsqlite3-dev

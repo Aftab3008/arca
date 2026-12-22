@@ -1,11 +1,17 @@
+use super::oci_layout::{validate_config, validate_manifest};
 use crate::{
     ContentDigest, ContentDigestError, ImageReference, OciImageLayout, OciImageLayoutError,
 };
-use oci_spec::image::{ImageIndex, ImageIndexBuilder};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+use oci_spec::image::{
+    Descriptor, ImageConfiguration, ImageIndex, ImageIndexBuilder, ImageManifest,
+};
 use sha2::{Digest as _, Sha256};
 use std::{
+    collections::{HashMap, hash_map::Entry},
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, Read, Write},
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -22,108 +28,99 @@ impl ContentStore {
         Self { root: root.into() }
     }
 
-    /// Imports a validated OCI layout into Arca's shared content store.
+    /// Imports one image, copying its reachable blobs into store-owned files.
     ///
     /// # Errors
     ///
-    /// Returns an error when a blob cannot be read, does not match its SHA-256
-    /// filename, cannot be promoted, or reference metadata cannot be updated.
+    /// Returns an error if the layout is ambiguous, the image or its blobs fail
+    /// validation, or content or reference metadata cannot be published.
     pub fn import_layout(
         &self,
         image: &ImageReference,
         layout: &OciImageLayout,
     ) -> Result<StoredImage, ContentStoreError> {
-        self.import_sha256_blobs(layout)?;
-        let manifest_digest = layout
-            .manifest_digests()
-            .first()
-            .cloned()
-            .ok_or(ContentStoreError::MissingManifest)?;
-        self.update_reference_index(image, layout)?;
+        self.import(image, layout, ImportMode::Copy)
+    }
 
+    /// Only for exclusively engine-owned ingest files that will be unlinked, never modified.
+    pub(crate) fn import_ingest(
+        &self,
+        image: &ImageReference,
+        layout: &OciImageLayout,
+    ) -> Result<StoredImage, ContentStoreError> {
+        self.import(image, layout, ImportMode::LinkIngest)
+    }
+
+    fn import(
+        &self,
+        image: &ImageReference,
+        layout: &OciImageLayout,
+        mode: ImportMode,
+    ) -> Result<StoredImage, ContentStoreError> {
+        let descriptor = layout.single_manifest()?;
+        let manifest_digest = ContentDigest::parse(descriptor.digest())?;
+        let mut blobs = BlobImport {
+            source: layout.blobs_dir().join("sha256"),
+            destination: self.root.join("blobs/sha256"),
+            mode,
+            staged: HashMap::new(),
+        };
+        fs::create_dir_all(&blobs.destination).map_err(|source| {
+            ContentStoreError::CreateDirectory {
+                path: blobs.destination.clone(),
+                source,
+            }
+        })?;
+        let manifest = ImageManifest::from_file(blobs.stage(descriptor)?)
+            .map_err(ContentStoreError::InvalidManifest)?;
+        validate_manifest(descriptor, &manifest)?;
+        let config = ImageConfiguration::from_file(blobs.stage(manifest.config())?)
+            .map_err(ContentStoreError::InvalidConfig)?;
+        validate_config(descriptor, &manifest, &config)?;
+        for layer in manifest.layers() {
+            blobs.stage(layer)?;
+        }
+        blobs.promote()?;
+        self.update_reference_index(image, descriptor.clone())?;
         Ok(StoredImage {
             reference: image.clone(),
             manifest_digest,
         })
     }
 
-    fn import_sha256_blobs(&self, layout: &OciImageLayout) -> Result<(), ContentStoreError> {
-        let source_directory = layout.blobs_dir().join("sha256");
-        let destination_directory = self.root.join("blobs/sha256");
-        fs::create_dir_all(&destination_directory).map_err(|source| {
-            ContentStoreError::CreateDirectory {
-                path: destination_directory.clone(),
-                source,
-            }
-        })?;
-
-        let entries =
-            fs::read_dir(&source_directory).map_err(|source| ContentStoreError::ReadDirectory {
-                path: source_directory,
-                source,
-            })?;
-        for entry in entries {
-            let entry = entry.map_err(ContentStoreError::ReadDirectoryEntry)?;
-            let source_path = entry.path();
-            if !source_path.is_file() {
-                continue;
-            }
-
-            let encoded = entry.file_name().into_string().map_err(|value| {
-                ContentStoreError::InvalidBlobName {
-                    value: value.to_string_lossy().into_owned(),
-                }
-            })?;
-            let expected = ContentDigest::parse(format!("sha256:{encoded}"))
-                .map_err(ContentStoreError::InvalidDigest)?;
-            verify_blob(&source_path, &expected)?;
-
-            let destination_path = destination_directory.join(expected.encoded());
-            if destination_path.exists() {
-                verify_blob(&destination_path, &expected)?;
-                continue;
-            }
-
-            match fs::hard_link(&source_path, &destination_path) {
-                Ok(()) => {}
-                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                    verify_blob(&destination_path, &expected)?;
-                }
-                Err(source) => {
-                    return Err(ContentStoreError::PromoteBlob {
-                        source_path,
-                        destination_path,
-                        source,
-                    });
-                }
-            }
-        }
-
-        Ok(())
-    }
-
     fn update_reference_index(
         &self,
         image: &ImageReference,
-        layout: &OciImageLayout,
+        mut descriptor: Descriptor,
     ) -> Result<(), ContentStoreError> {
-        fs::create_dir_all(&self.root).map_err(|source| ContentStoreError::CreateDirectory {
-            path: self.root.clone(),
-            source,
-        })?;
+        // index.json is replaced on every update. Lock a separate, stable inode.
+        let lock_path = self.root.join("index.lock");
+        let _lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .and_then(|file| {
+                Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| errno.into())
+            })
+            .map_err(|source| ContentStoreError::LockIndex {
+                path: lock_path,
+                source,
+            })?;
         self.ensure_layout_marker()?;
 
         let index_path = self.root.join("index.json");
-        let mut manifests = if index_path.exists() {
-            ImageIndex::from_file(&index_path)
-                .map_err(|source| ContentStoreError::ReadIndex {
-                    path: index_path.clone(),
+        let mut manifests = match ImageIndex::from_file(&index_path) {
+            Ok(index) => index.manifests().clone(),
+            Err(oci_spec::OciSpecError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                Vec::new()
+            }
+            Err(source) => {
+                return Err(ContentStoreError::ReadIndex {
+                    path: index_path,
                     source,
-                })?
-                .manifests()
-                .clone()
-        } else {
-            Vec::new()
+                });
+            }
         };
         manifests.retain(|descriptor| {
             descriptor
@@ -133,13 +130,10 @@ impl ContentStore {
                 .is_none_or(|reference| reference != image.as_str())
         });
 
-        let layout_index = layout.index().map_err(ContentStoreError::ReadLayoutIndex)?;
-        for mut descriptor in layout_index.manifests().clone() {
-            let mut annotations = descriptor.annotations().clone().unwrap_or_default();
-            annotations.insert(REFERENCE_ANNOTATION.to_owned(), image.as_str().to_owned());
-            descriptor.set_annotations(Some(annotations));
-            manifests.push(descriptor);
-        }
+        let mut annotations = descriptor.annotations().clone().unwrap_or_default();
+        annotations.insert(REFERENCE_ANNOTATION.to_owned(), image.as_str().to_owned());
+        descriptor.set_annotations(Some(annotations));
+        manifests.push(descriptor);
 
         let index = ImageIndexBuilder::default()
             .schema_version(2_u32)
@@ -162,25 +156,156 @@ impl ContentStore {
     }
 }
 
-fn verify_blob(path: &Path, expected: &ContentDigest) -> Result<(), ContentStoreError> {
-    let file = File::open(path).map_err(|source| ContentStoreError::ReadBlob {
+enum ImportMode {
+    Copy,
+    LinkIngest,
+}
+
+struct BlobImport {
+    source: PathBuf,
+    destination: PathBuf,
+    mode: ImportMode,
+    staged: HashMap<ContentDigest, StagedBlob>,
+}
+
+struct StagedBlob {
+    size: u64,
+    source: PathBuf,
+    // Close each temporary file after staging, even for images with many layers.
+    copy: Option<tempfile::TempPath>,
+}
+
+impl BlobImport {
+    fn stage(&mut self, descriptor: &Descriptor) -> Result<&Path, ContentStoreError> {
+        let digest = ContentDigest::parse(descriptor.digest())?;
+        let size = descriptor.size();
+        let blob = match self.staged.entry(digest) {
+            Entry::Occupied(entry) => {
+                let blob = entry.into_mut();
+                if size != blob.size {
+                    return Err(ContentStoreError::SizeMismatch {
+                        path: blob.source.clone(),
+                        expected: size,
+                        actual: blob.size,
+                    });
+                }
+                blob
+            }
+            Entry::Vacant(entry) => {
+                let source = self.source.join(entry.key().encoded());
+                let copy = match self.mode {
+                    ImportMode::Copy => {
+                        let mut file = tempfile::NamedTempFile::new_in(&self.destination).map_err(
+                            |source| ContentStoreError::CreateTemporaryFile {
+                                path: self.destination.clone(),
+                                source,
+                            },
+                        )?;
+                        verify_blob(&source, entry.key(), size, &mut file)?;
+                        Some(file.into_temp_path())
+                    }
+                    ImportMode::LinkIngest => {
+                        verify_blob(&source, entry.key(), size, &mut io::sink())?;
+                        None
+                    }
+                };
+                entry.insert(StagedBlob { size, source, copy })
+            }
+        };
+        Ok(blob.copy.as_deref().unwrap_or(&blob.source))
+    }
+
+    fn promote(self) -> Result<(), ContentStoreError> {
+        for (digest, blob) in self.staged {
+            let destination_path = self.destination.join(digest.encoded());
+            let result = match blob.copy {
+                Some(copy) => copy
+                    .persist_noclobber(&destination_path)
+                    .map_err(|error| error.error),
+                None => fs::hard_link(&blob.source, &destination_path),
+            };
+            match result {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    verify_blob(&destination_path, &digest, blob.size, &mut io::sink())?;
+                }
+                Err(source) => {
+                    return Err(ContentStoreError::PromoteBlob {
+                        source_path: blob.source,
+                        destination_path,
+                        source,
+                    });
+                }
+            }
+            sync_path(&destination_path)?;
+        }
+        // Publish the index only after file contents and their directory entries.
+        sync_path(&self.destination)?;
+        if let Some(parent) = self.destination.parent() {
+            sync_path(parent)?;
+        }
+        Ok(())
+    }
+}
+
+fn sync_path(path: &Path) -> Result<(), ContentStoreError> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|source| ContentStoreError::Sync {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+fn verify_blob(
+    path: &Path,
+    expected: &ContentDigest,
+    size: u64,
+    output: &mut dyn Write,
+) -> Result<(), ContentStoreError> {
+    let read_error = |source| ContentStoreError::ReadBlob {
         path: path.to_path_buf(),
         source,
-    })?;
-    let mut reader = std::io::BufReader::new(file);
+    };
+    let file = File::options()
+        .read(true)
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+        .open(path)
+        .map_err(read_error)?;
+    let metadata = file.metadata().map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(ContentStoreError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
+    }
+    let size_error = |actual| ContentStoreError::SizeMismatch {
+        path: path.to_path_buf(),
+        expected: size,
+        actual,
+    };
+    if metadata.len() != size {
+        return Err(size_error(metadata.len()));
+    }
+    let mut reader = file.take(size.saturating_add(1));
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
+    let mut received = 0;
     loop {
-        let count = reader
-            .read(&mut buffer)
-            .map_err(|source| ContentStoreError::ReadBlob {
-                path: path.to_path_buf(),
-                source,
-            })?;
+        let count = reader.read(&mut buffer).map_err(read_error)?;
         if count == 0 {
             break;
         }
+        received += count as u64;
         hasher.update(&buffer[..count]);
+        output
+            .write_all(&buffer[..count])
+            .map_err(|source| ContentStoreError::CopyBlob {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
+    if received != size {
+        return Err(size_error(received));
     }
 
     let actual = hex::encode(hasher.finalize());
@@ -220,7 +345,7 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), ContentStoreError> {
             path: path.to_path_buf(),
             source: error.error,
         })?;
-    Ok(())
+    sync_path(parent)
 }
 
 #[derive(Debug, Clone)]
@@ -250,21 +375,34 @@ pub enum ContentStoreError {
         source: std::io::Error,
     },
 
-    #[error("failed to read blob directory {path}: {source}")]
-    ReadDirectory {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error(transparent)]
+    InvalidLayout(#[from] OciImageLayoutError),
 
-    #[error("failed to read an entry from the blob directory: {0}")]
-    ReadDirectoryEntry(#[source] std::io::Error),
+    #[error("failed to parse image manifest: {0}")]
+    InvalidManifest(#[source] oci_spec::OciSpecError),
 
-    #[error("blob filename is not valid UTF-8: {value:?}")]
-    InvalidBlobName { value: String },
+    #[error("failed to parse image configuration: {0}")]
+    InvalidConfig(#[source] oci_spec::OciSpecError),
 
     #[error("invalid blob digest: {0}")]
-    InvalidDigest(#[source] ContentDigestError),
+    InvalidDigest(#[from] ContentDigestError),
+
+    #[error("blob is not a regular file: {path}")]
+    NotRegularFile { path: PathBuf },
+
+    #[error("blob {path} has size {actual} bytes, expected {expected}")]
+    SizeMismatch {
+        path: PathBuf,
+        expected: u64,
+        actual: u64,
+    },
+
+    #[error("failed to stage a private copy of blob {path}: {source}")]
+    CopyBlob {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[error("failed to read blob {path}: {source}")]
     ReadBlob {
@@ -288,8 +426,15 @@ pub enum ContentStoreError {
         source: std::io::Error,
     },
 
-    #[error("validated OCI layout did not contain a manifest")]
-    MissingManifest,
+    #[error("failed to sync content-store path {path}: {source}")]
+    Sync { path: PathBuf, source: io::Error },
+
+    #[error("failed to lock content-store index at {path}: {source}")]
+    LockIndex {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[error("failed to read content-store index {path}: {source}")]
     ReadIndex {
@@ -298,16 +443,13 @@ pub enum ContentStoreError {
         source: oci_spec::OciSpecError,
     },
 
-    #[error("failed to read ingested OCI layout index: {0}")]
-    ReadLayoutIndex(#[source] OciImageLayoutError),
-
     #[error("failed to build OCI image index: {0}")]
     BuildIndex(#[source] oci_spec::OciSpecError),
 
     #[error("path has no parent directory: {path}")]
     MissingParent { path: PathBuf },
 
-    #[error("failed to create temporary metadata file in {path}: {source}")]
+    #[error("failed to create temporary file in {path}: {source}")]
     CreateTemporaryFile {
         path: PathBuf,
         #[source]

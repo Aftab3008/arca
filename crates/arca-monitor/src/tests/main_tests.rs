@@ -30,8 +30,5 @@ fn invalid_exit_state_uses_monitor_error_code() {
         core_dumped: false,
     };
 
-    assert_eq!(
-        process_exit.shell_status(),
-        MONITOR_ERROR_EXIT_CODE
-    );
+    assert_eq!(process_exit.shell_status(), MONITOR_ERROR_EXIT_CODE);
 }

@@ -1,10 +1,10 @@
 # Arca
 
-**Time-travel containers powered by Rust and youki.**
+**Time-travel containers powered by Rust and selectable OCI runtimes.**
 
-Arca is a daemonless, rootless-first Linux container engine built around youki's `libcontainer`. Its defining feature is filesystem history: stopped-container snapshots, timelines, non-destructive rollback, branching, and logical diffs.
+Arca is a daemonless, rootless-first Linux container engine that invokes `youki` by default or another compatible OCI executable. Its defining feature is filesystem history: stopped-container snapshots, timelines, non-destructive rollback, branching, and logical diffs.
 
-> Arca is in its initial development stage. The workspace, runtime boundary, and monitored foreground container lifecycle are established. Image acquisition and Arca-owned OCI bundle preparation are the next milestones.
+> Arca can pull images natively and supervise an existing non-interactive OCI bundle. Preparing a bundle from a stored image and exposing `arca run` are the next milestones.
 
 ## Repository layout
 
@@ -25,17 +25,14 @@ arca/
 │   │   ├── src/lib.rs                  Durable monitor exit-state records
 │   │   └── src/main.rs                 Per-container lifecycle supervisor
 │   ├── arca-runtime/
-│   │   ├── examples/run_bundle.rs      Direct `libcontainer` lifecycle example
-│   │   ├── src/lib.rs                  Private youki `libcontainer` adapter
-│   │   └── tests/runtime_config.rs     Runtime adapter integration tests
+│   │   ├── examples/run_bundle.rs      External OCI lifecycle example
+│   │   ├── src/lib.rs                  External OCI runtime adapter
+│   │   └── src/tests/lib_tests.rs      Runtime adapter unit tests
 │   └── arca-test-support/
 │       └── src/lib.rs                  Shared integration-test helpers
-├── docs/
-│   ├── architecture/README.md          Current architecture overview
-│   └── decisions/                      Architecture decision records (ADRs)
 ├── hack/                               Maintainer-only utilities
 ├── scripts/                            Routine development commands
-├── tests/                              Rootless and destructive test scenarios
+├── tests/                              Rust end-to-end tests of built binaries
 ├── infra/
 │   ├── README.md                       Development VM and recovery guide
 │   └── cloud-init/                     VM provisioning configuration
@@ -48,48 +45,40 @@ arca/
 The target production control flow is:
 
 ```text
-arca-cli -> arca-core -> arca-monitor -> arca-runtime -> youki libcontainer
+arca-cli -> arca-core -> arca-monitor -> arca-runtime -> youki / crun / runc
 ```
 
-`arca-core` prepares resources and launches one monitor per running container. The monitor owns runtime lifecycle mutation and exit collection. Only `arca-runtime` may depend directly on `libcontainer`; neither core nor the monitor exposes upstream runtime types.
+`arca-core` prepares resources and launches one monitor per running container. The monitor owns runtime lifecycle mutation and exit collection. Only `arca-runtime` constructs OCI runtime commands. Tokio drives registry transfers, not container supervision.
 
 ## Module documentation
 
 ### Arca workspace modules
 
-| Module              | Purpose                                                  | Documentation                                                                                                                                 |
-| ------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `arca-cli`          | User-facing command-line interface                       | [`crates/arca-cli/src/main.rs`](crates/arca-cli/src/main.rs), [`clap` docs](https://docs.rs/clap/4.5/clap/)                                   |
-| `arca-core`         | Engine orchestration and Arca-owned domain boundary      | [`crates/arca-core/README.md`](crates/arca-core/README.md), [architecture](docs/architecture/README.md)                                       |
-| `arca-monitor`      | Per-container lifecycle and exit supervision             | [`crates/arca-monitor/README.md`](crates/arca-monitor/README.md)                                                                              |
-| `arca-runtime`      | Arca-owned adapter around youki                          | [`crates/arca-runtime/src/lib.rs`](crates/arca-runtime/src/lib.rs), [integration ADR](docs/decisions/0001-direct-libcontainer-integration.md) |
-| `arca-test-support` | Shared paths and fixtures for destructive/rootless tests | [`crates/arca-test-support/src/lib.rs`](crates/arca-test-support/src/lib.rs)                                                                  |
-| Runtime examples    | Runnable references kept inside the runtime boundary     | [`crates/arca-runtime/examples/run_bundle.rs`](crates/arca-runtime/examples/run_bundle.rs)                                                    |
-| Maintainer tools    | Dependency documentation and repository maintenance      | [`hack/README.md`](hack/README.md)                                                                                                            |
-| Developer scripts   | Repeatable local validation and example launchers        | [`scripts/README.md`](scripts/README.md)                                                                                                      |
-| Runtime scenarios   | Manual rootless and destructive integration checks       | [`tests/README.md`](tests/README.md)                                                                                                          |
+| Module              | Purpose                                                  | Documentation                                                                                               |
+| ------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `arca-cli`          | User-facing command-line interface                       | [`crates/arca-cli/src/main.rs`](crates/arca-cli/src/main.rs), [`clap` docs](https://docs.rs/clap/4.5/clap/) |
+| `arca-core`         | Engine orchestration and Arca-owned domain boundary      | [`crates/arca-core/README.md`](crates/arca-core/README.md)                                                  |
+| `arca-monitor`      | Per-container lifecycle and exit supervision             | [`crates/arca-monitor/README.md`](crates/arca-monitor/README.md)                                            |
+| `arca-runtime`      | Adapter for external OCI executables                     | [`crates/arca-runtime/src/lib.rs`](crates/arca-runtime/src/lib.rs)                                          |
+| `arca-test-support` | Shared paths and fixtures for destructive/rootless tests | [`crates/arca-test-support/src/lib.rs`](crates/arca-test-support/src/lib.rs)                                |
+| Runtime examples    | Runnable references kept inside the runtime boundary     | [`crates/arca-runtime/examples/run_bundle.rs`](crates/arca-runtime/examples/run_bundle.rs)                  |
+| Maintainer tools    | Dependency documentation and repository maintenance      | [`hack/README.md`](hack/README.md)                                                                          |
+| Developer scripts   | Repeatable local validation and example launchers        | [`scripts/README.md`](scripts/README.md)                                                                    |
+| Runtime scenarios   | Rust end-to-end and opt-in rootless checks               | [`tests/README.md`](tests/README.md)                                                                        |
 
-### youki `libcontainer` references
+## Selecting an OCI runtime
 
-Arca uses the published `libcontainer` crate and pins the dependency exactly to `0.8.0`. Cargo will not select another version until the workspace manifest is explicitly updated.
-
-| API area                      | Versioned documentation                                                                                              |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Complete crate/module index   | [`libcontainer` 0.8.0](https://docs.rs/libcontainer/0.8.0/libcontainer/)                                             |
-| Container lifecycle and state | [`container`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/)                                            |
-| Container ID validation       | [`validate_id`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/fn.validate_id.html)                       |
-| Container construction        | [`ContainerBuilder`](https://docs.rs/libcontainer/0.8.0/libcontainer/container/builder/struct.ContainerBuilder.html) |
-| Linux syscall abstraction     | [`syscall`](https://docs.rs/libcontainer/0.8.0/libcontainer/syscall/)                                                |
-| Workload execution            | [`workload`](https://docs.rs/libcontainer/0.8.0/libcontainer/workload/)                                              |
-| Namespace setup               | [`namespaces`](https://docs.rs/libcontainer/0.8.0/libcontainer/namespaces/)                                          |
-
-Generate browsable Rustdoc for the exact dependency locally with:
+Install [youki](https://github.com/youki-dev/youki) separately for the default, or select [crun](https://github.com/containers/crun), [runc](https://github.com/opencontainers/runc) or another executable supporting the [monitor's command contract](crates/arca-monitor/README.md). OCI bundle compatibility alone does not guarantee compatible command flags or process parenting. `pull` and `info` do not require an installed runtime.
 
 ```bash
-cargo doc -p libcontainer --open
+ARCA_RUNTIME=crun arca info
+ARCA_RUNTIME=crun scripts/run-bundle-monitor.sh example /absolute/path/to/bundle
+cargo run -p arca-monitor -- --runtime /usr/bin/runc --container-id example --bundle /absolute/path/to/bundle
 ```
 
-## Sample: direct `libcontainer` lifecycle
+`--runtime` on the monitor overrides `ARCA_RUNTIME`. Supply a single trusted executable name or path, not a shell command. `arca info` reports the configured choice without running it. Use a non-interactive bundle (`process.terminal: false`) with suitable rootless mappings.
+
+## Sample: direct OCI lifecycle
 
 The compile-ready example in [`arca-runtime`](crates/arca-runtime/examples/run_bundle.rs) accepts a container ID and an existing OCI bundle:
 
@@ -131,7 +120,7 @@ Without `--authfile`, `REGISTRY_AUTH_FILE` takes precedence over the default XDG
 
 `arca pull` reports manifest resolution, config and layer download progress, verification, and local import on stderr. It shows live bars in a terminal and plain progress lines when redirected. Each verified blob leaves a completion line in terminal scrollback. Use `arca pull --quiet IMAGE` (`-q`) to silence progress without changing the final image and digest on stdout.
 
-Arca streams up to four distinct blobs at once into an isolated OCI layout, checks sizes and SHA-256 digests, and preserves the selected manifest bytes and media type. It then imports verified content, deduplicates stored blobs, atomically replaces `images/index.json`, and removes temporary ingest data. Concurrent pull processes are not yet serialized; pull locking and durable recovery journaling remain follow-up work.
+Arca streams up to four distinct blobs at once into an isolated OCI layout, checks sizes and SHA-256 digests, and preserves the selected manifest bytes and media type. It then imports verified content, deduplicates stored blobs, atomically replaces `images/index.json`, and removes temporary ingest data. A per-store `index.lock` serializes reference updates across processes without serializing downloads. Import checks the selected manifest, image configuration, layer descriptors and reachable files; compressed layer diff IDs must still be verified at unpack time.
 
 ## Storage and state layout
 
@@ -148,7 +137,7 @@ The current and planned layout is:
 
 ```text
 /run/user/<uid>/arca/                    Short-lived state; removed after logout or reboot
-├── <container-id>/                      libcontainer runtime state
+├── <container-id>/                      Selected OCI runtime state
 └── monitors/
     └── <container-id>/
         └── exit.json                    Atomic monitor exit record
@@ -175,7 +164,7 @@ The directory names below each root describe the intended ownership boundaries a
 - `generations/` stores immutable container filesystem history independently of transient runtime state.
 - `arca.db` stores queryable metadata, not the sole truth about running processes or Linux resources.
 - `journal/` makes interrupted operations recoverable before SQLite and observed system state are reconciled.
-- The runtime root contains only ephemeral process, monitor, and `libcontainer` state; it is not durable container history.
+- The runtime root contains only ephemeral process, monitor, and OCI runtime state; it is not durable container history.
 
 ## Packages and releases
 
@@ -195,15 +184,15 @@ The `package` matrix declares `needs: validate`, so no package build starts unle
 | Manual run on `main`             | Yes        | Yes; retained as workflow artifacts for 14 days | No             |
 | Push or manual run on a `v*` tag | Yes        | Yes                                             | Yes            |
 
-The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, downloads the pinned nFPM `2.49.0` binary for the runner architecture, verifies its SHA-256 checksum, uses [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it. Native runners avoid fragile cross-linking around Arca's `libseccomp` integration.
+The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, downloads the pinned nFPM `2.49.0` binary for the runner architecture, verifies its SHA-256 checksum, uses [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it.
 
-To publish version `0.1.3`, first commit the version bump and merge or push it to `main`. Then tag the release commit on `main`:
+To publish version `0.1.4`, first commit the version bump and merge or push it to `main`. Then tag the release commit on `main`:
 
 ```bash
 git switch main
 git pull --ff-only origin main
-git tag -a v0.1.3 -m "Release v0.1.3"
-git push origin v0.1.3
+git tag -a v0.1.4 -m "Release v0.1.4"
+git push origin v0.1.4
 ```
 
 For tag builds, the validation gate verifies that the tagged commit belongs to `main` and that the tag equals `v` plus the Cargo package version. You can also start a run from **Actions → CI/CD → Run workflow**: select the tag to publish a release, or `main` to build packages as workflow artifacts only.
@@ -214,8 +203,8 @@ Package runtime dependencies include system CA certificates for HTTPS registry p
 
 ```bash
 cargo build --release --locked -p arca-cli -p arca-monitor
-ARCA_VERSION=0.1.3 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager deb --target dist/
-ARCA_VERSION=0.1.3 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager rpm --target dist/
+ARCA_VERSION=0.1.4 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager deb --target dist/
+ARCA_VERSION=0.1.4 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager rpm --target dist/
 ```
 
 Use `ARCA_PACKAGE_ARCH=arm64` on an ARM64 host.
@@ -238,10 +227,10 @@ Destructive integration tests must use `/home/arca/arca-test-data` or set `ARCA_
 
 ## Near-term milestones
 
-1. Add `OciBundle` and wrap umoci to unpack a selected stored image into `snapshots/` and prepare a runtime bundle.
+1. Implement local `ContentStore::resolve`, add `OciBundle` and wrap umoci to unpack a selected stored image into `snapshots/` and prepare a runtime bundle.
 2. Generate a non-interactive OCI `config.json` with the requested process arguments.
 3. Integrate monitor launch into `arca-core` and implement a foreground path such as `arca run docker.io/library/alpine:latest echo hello-from-arca`.
-4. Add pull locking, SQLite reference metadata, durable operation journaling, garbage collection, and startup reconciliation.
+4. Add SQLite reference metadata, durable operation journaling, garbage collection, and startup reconciliation.
 5. Implement immutable filesystem generations, stopped-container snapshots, timeline, non-destructive rollback, branching, and diff.
 6. Add rootless networking and reconcile network resources alongside processes, cgroups, mounts, and helper processes.
 7. Add detached containers, signal forwarding, attach, restart policy, health checks, and the monitor Unix control socket when lifecycle commands need to reach a running monitor.
@@ -249,15 +238,13 @@ Destructive integration tests must use `/home/arca/arca-test-data` or set `ARCA_
 
 ## Design constraints
 
-- The `libcontainer` version is pinned exactly; upgrades are explicit, tested changes.
+- A container uses the same OCI executable and root for its entire lifecycle.
 - SQLite metadata is reconciled with real processes, cgroups, mounts, networks, helpers, and runtime state.
 - Multi-resource operations use a durable recovery journal.
 - Rollback is non-destructive by default.
 - Initial snapshots exclude process memory and external volume data.
 - Filesystem rollback is not process restoration.
 - Rootless behavior is tested continuously.
-
-See [`docs/decisions/`](docs/decisions/) for accepted architectural decisions.
 
 ## License
 

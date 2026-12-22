@@ -188,4 +188,5 @@ pub enum EnginePathsError {
 }
 
 #[cfg(test)]
-mod tests;
+#[path = "../tests/paths_tests.rs"]
+mod paths_tests;

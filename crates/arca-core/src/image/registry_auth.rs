@@ -265,5 +265,5 @@ fn inline_auth(
 }
 
 #[cfg(test)]
-#[path = "registry_auth_tests.rs"]
-mod tests;
+#[path = "../tests/registry_auth_tests.rs"]
+mod registry_auth_tests;
