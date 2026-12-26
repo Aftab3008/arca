@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Args)]
 pub(super) struct RegistryArgs {
-    /// Read inline registry credentials from this auth file.
+    /// Override automatic Podman and Docker credential lookup with this auth file.
     #[arg(long)]
     pub(super) authfile: Option<PathBuf>,
     /// Use unencrypted HTTP for the requested registry (trusted registries only).

@@ -92,7 +92,7 @@ pub(crate) async fn pull_to_oci(
         read_timeout: Some(Duration::from_secs(60)),
         ..ClientConfig::default()
     })
-    .map_err(|error| request_error("configure registry client", &error))?;
+    .map_err(|error| request_error("configure registry client", reference, &auth, &error))?;
     let ResolvedManifest {
         bytes,
         descriptor,
@@ -107,7 +107,11 @@ pub(crate) async fn pull_to_oci(
         .await
         .map_err(|error| filesystem_error(&blobs_dir, error))?;
     stream::iter(blobs)
-        .map(|(digest, blob)| download_blob(&client, reference, &blobs_dir, digest, blob, progress))
+        .map(|(digest, blob)| {
+            download_blob(
+                &client, reference, &auth, &blobs_dir, digest, blob, progress,
+            )
+        })
         .buffer_unordered(MAX_PARALLEL_BLOBS)
         .try_collect::<()>()
         .await?;
@@ -161,7 +165,7 @@ async fn resolve_manifest(
         let (bytes, digest) = client
             .pull_manifest_raw(&current, auth, MANIFEST_TYPES)
             .await
-            .map_err(|error| request_error("fetch manifest", &error))?;
+            .map_err(|error| request_error("fetch manifest", &current, auth, &error))?;
         let digest = ContentDigest::parse(digest)?;
         let size = bytes.len() as u64;
         if let Some((expected_digest, expected_size, _)) = &expected {
@@ -288,6 +292,7 @@ fn validate_manifest<'a>(
 async fn download_blob(
     client: &Client,
     reference: &Reference,
+    auth: &RegistryAuth,
     directory: &Path,
     digest: ContentDigest,
     BlobInfo { size, kind }: BlobInfo,
@@ -303,7 +308,7 @@ async fn download_blob(
     let mut stream = client
         .pull_blob_stream(reference, digest.as_str())
         .await
-        .map_err(|error| request_error("fetch blob", &error))?;
+        .map_err(|error| request_error("fetch blob", reference, auth, &error))?;
     let path = directory.join(digest.encoded());
     let mut file = fs::File::create_new(&path)
         .await
@@ -369,17 +374,38 @@ fn filesystem_error(path: &Path, source: io::Error) -> RegistryError {
     }
 }
 
-fn request_error(operation: &'static str, error: &OciDistributionError) -> RegistryError {
+fn request_error(
+    operation: &'static str,
+    reference: &Reference,
+    auth: &RegistryAuth,
+    error: &OciDistributionError,
+) -> RegistryError {
     use OciDistributionError as Error;
 
+    // Registries can hide nonexistent repositories behind the same denial as private ones.
+    let denied = match auth {
+        RegistryAuth::Anonymous => {
+            "anonymous access denied; check the image name and tag. The repository may not exist or may require login"
+        }
+        _ => {
+            "access denied with configured credentials; check the image name, credentials and pull permissions"
+        }
+    };
     // Upstream errors may contain signed redirect URLs or remote response bodies.
     let reason = match error {
-        Error::UnauthorizedError { .. } | Error::AuthenticationFailure(_) => {
-            "authentication failed or access was denied".to_owned()
+        Error::UnauthorizedError { .. }
+        | Error::ServerError {
+            code: 401 | 403, ..
+        } => denied.to_owned(),
+        Error::AuthenticationFailure(_) => {
+            "registry token request failed; check registry availability and credentials".to_owned()
+        }
+        Error::RegistryTokenDecodeError(_) => {
+            "registry returned an invalid token response".to_owned()
         }
         Error::RegistryError { envelope, .. } => {
             let reason = envelope.errors.iter().find_map(|entry| match entry.code {
-                OciErrorCode::Denied | OciErrorCode::Unauthorized => Some("access denied"),
+                OciErrorCode::Denied | OciErrorCode::Unauthorized => Some(denied),
                 OciErrorCode::ManifestUnknown
                 | OciErrorCode::NameUnknown
                 | OciErrorCode::NotFound => Some("image or repository not found"),
@@ -389,13 +415,17 @@ fn request_error(operation: &'static str, error: &OciDistributionError) -> Regis
             });
             reason.unwrap_or("registry rejected the request").to_owned()
         }
+        Error::ServerError { code: 404, .. } => "requested content not found (HTTP 404)".to_owned(),
         Error::ServerError { code, .. } => format!("registry returned HTTP {code}"),
         Error::DigestError(_) => "registry content digest verification failed".to_owned(),
         Error::RequestError(error) if error.is_timeout() => "request timed out".to_owned(),
         Error::RequestError(error) if error.is_connect() => "connection failed".to_owned(),
         _ => "registry request failed".to_owned(),
     };
-    RegistryError::Request { operation, reason }
+    RegistryError::Request {
+        operation,
+        reason: format!("{reference}: {reason}"),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

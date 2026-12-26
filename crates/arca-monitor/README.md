@@ -14,7 +14,7 @@ validate request
 → force-clean runtime state
 ```
 
-Run it against an existing non-interactive OCI bundle (`process.terminal: false`). Install `youki` or select a compatible executable with `--runtime crun`, `--runtime runc`, or `ARCA_RUNTIME=/absolute/path`. The flag takes precedence. The monitor becomes a Linux child subreaper before create so it can wait on the workload rather than the runtime command. The executable must support `--root`, `create --bundle ... --pid-file ... ID`, `start ID` and `delete --force ID`, and leave the init process waitable by the monitor.
+Run it against an existing non-interactive OCI bundle (`process.terminal: false`). Arca's `.deb` and `.rpm` include `youki`. For source builds, install `youki` or select a compatible executable with `--runtime crun`, `--runtime runc`, or `ARCA_RUNTIME=/absolute/path`. The flag takes precedence. The monitor becomes a Linux child subreaper before create so it can wait on the workload rather than the runtime command. The executable must support `--root`, `create --bundle ... --pid-file ... ID`, `start ID` and `delete --force ID`, and leave the init process waitable by the monitor.
 
 ```bash
 cargo run -p arca-monitor -- \

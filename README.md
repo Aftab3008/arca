@@ -75,7 +75,9 @@ arca-cli -> arca-core -> arca-monitor -> arca-runtime -> youki / crun / runc
 
 ## Selecting an OCI runtime
 
-Install [youki](https://github.com/youki-dev/youki) separately for the default, or select [crun](https://github.com/containers/crun), [runc](https://github.com/opencontainers/runc) or another executable supporting the [monitor's command contract](crates/arca-monitor/README.md). OCI bundle compatibility alone does not guarantee compatible command flags or process parenting. `pull` and `info` do not require an installed runtime.
+Starting with Arca `0.1.6`, the official Linux `.deb` and `.rpm` packages include [Youki 0.9.0](https://github.com/youki-dev/youki/releases/tag/v0.9.0) as `/usr/bin/youki`. Check it with `youki --version`. Youki remains a separate OCI executable, not a Rust library linked into Arca. `cargo install`, source builds and packages through `0.1.5` require a separate runtime for container execution.
+
+You can still select [crun](https://github.com/containers/crun), [runc](https://github.com/opencontainers/runc) or another executable supporting the [monitor's command contract](crates/arca-monitor/README.md). OCI bundle compatibility alone does not guarantee compatible command flags or process parenting. `pull` and `info` do not require an installed runtime.
 
 ```bash
 ARCA_RUNTIME=crun arca info
@@ -117,13 +119,21 @@ cargo run -- pull docker.io/library/alpine:latest
 
 Arca pulls directly from OCI and Docker Registry v2 registries over HTTPS using `oci-client`. The pull path does not invoke external image tools or require a container daemon. Pulls accept tags and SHA-256 digest references. For multi-platform images, Arca selects a manifest matching the host OS and architecture and stores that image, not the entire index.
 
-For private images, supply a Docker- or containers-compatible auth file with inline credentials:
+`pull` and `run` automatically look for matching inline credentials. **No `--authfile` is required.** Public repositories can be pulled anonymously. If you need to select a specific Docker- or containers-compatible file, use:
 
 ```bash
 arca pull --authfile /path/to/auth.json registry.example.com/team/app:v1
 ```
 
-Without `--authfile`, `REGISTRY_AUTH_FILE` takes precedence over the default XDG runtime and config `containers/auth.json` files and Docker `config.json`. Arca skips automatically discovered sources that require external credential helpers or identity-token exchanges, and pulls anonymously if it finds no usable credentials. Explicit auth files must not require those unsupported mechanisms. For private images, use `--authfile` with inline credentials; to force an anonymous pull, pass a file containing just `{}`. Arca does not read `registries.conf` or external signature policies. Use `--plain-http` only for a trusted registry that explicitly requires cleartext HTTP; credentials sent over that connection are not encrypted.
+`--authfile` or, if omitted, `REGISTRY_AUTH_FILE` selects a single file. Otherwise Arca searches these locations in order on Linux:
+
+1. `$XDG_RUNTIME_DIR/containers/auth.json` (Podman session credentials).
+2. `$XDG_CONFIG_HOME/containers/auth.json` (defaults to `~/.config/containers/auth.json`).
+3. `$DOCKER_CONFIG/config.json` (defaults to `~/.docker/config.json`).
+
+Arca reads inline `auth` or `registrytoken` entries. It skips automatically discovered sources requiring external credential helpers or identity-token exchanges; explicitly selected files requiring these mechanisms are errors. To request anonymous access explicitly, select a file containing `{}`. If the registry rejects the selected credentials, Arca fails instead of silently switching identities. An anonymous denial can also mean a misspelled image name: check the resolved reference before changing credentials.
+
+Arca does not read `registries.conf` or external signature policies. Use `--plain-http` only for a trusted registry that explicitly requires cleartext HTTP; credentials sent over that connection are not encrypted.
 
 `arca pull` reports manifest resolution, config and layer download progress, verification, and local import on stderr. It shows live bars in a terminal and plain progress lines when redirected. Each verified blob leaves a completion line in terminal scrollback. Use `arca pull --quiet IMAGE` (`-q`) to silence progress without changing the final image and digest on stdout.
 
@@ -203,30 +213,39 @@ The `package` matrix declares `needs: validate`, so no package build starts unle
 | Manual run on `main`             | Yes        | Yes; retained as workflow artifacts for 14 days | No             |
 | Push or manual run on a `v*` tag | Yes        | Yes                                             | Yes            |
 
-The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It smoke-tests the release binaries, downloads the pinned nFPM `2.49.0` binary for the runner architecture, verifies its SHA-256 checksum, uses [`nfpm.yaml`](nfpm.yaml) to generate `.deb` and `.rpm` files, and inspects each package before uploading it.
+The package stage builds `arca` and `arca-monitor` natively on GitHub's `amd64` and `arm64` Ubuntu runners. It downloads pinned, SHA-256-verified builds of nFPM and the static Youki runtime. [`nfpm.yaml`](nfpm.yaml) includes Youki and its license in both formats. CI extracts each package, compares the packaged files with the verified originals and runs `youki --version`. Installation requires no post-install download. If another package already owns `/usr/bin/youki`, do not force an overwrite; use a source build with the existing runtime instead.
 
-To publish version `0.1.5`, first commit the version bump and merge or push it to `main`. Then tag the release commit on `main`:
+To publish version `0.1.6`, first commit the version bump and merge or push it to `main`. Then tag the release commit on `main`:
 
 ```bash
 git switch main
 git pull --ff-only origin main
-git tag -a v0.1.5 -m "Release v0.1.5"
-git push origin v0.1.5
+git tag -a v0.1.6 -m "Release v0.1.6"
+git push origin v0.1.6
 ```
 
 For tag builds, the validation gate verifies that the tagged commit belongs to `main` and that the tag equals `v` plus the Cargo package version. You can also start a run from **Actions → CI/CD → Run workflow**: select the tag to publish a release, or `main` to build packages as workflow artifacts only.
 
 To enforce CI before merging, configure a GitHub ruleset or branch-protection rule for `main` that requires pull requests and the **Validate** status check. The workflow defines the check, while the repository rule prevents maintainers from merging around it.
 
-Package runtime dependencies include system CA certificates for HTTPS registry pulls and the native libraries observed in the release binaries. To create packages locally after installing nFPM:
+To create packages locally on Linux, install nFPM, curl, tar, and coreutils. Use `ARCA_PACKAGE_ARCH=arm64` instead on an ARM64 host. Run from the repository root:
 
 ```bash
+export ARCA_VERSION=0.1.6 ARCA_PACKAGE_ARCH=amd64
 cargo build --release --locked -p arca-cli -p arca-monitor
-ARCA_VERSION=0.1.5 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager deb --target dist/
-ARCA_VERSION=0.1.5 ARCA_PACKAGE_ARCH=amd64 nfpm package --config nfpm.yaml --packager rpm --target dist/
+scripts/prepare-youki.sh
+mkdir -p dist
+nfpm package --config nfpm.yaml --packager deb --target dist/
+nfpm package --config nfpm.yaml --packager rpm --target dist/
 ```
 
-Use `ARCA_PACKAGE_ARCH=arm64` on an ARM64 host.
+On AMD64 Ubuntu, install or upgrade from the directory containing the downloaded package:
+
+```bash
+sudo apt install ./arca_0.1.6-1_amd64.deb
+/usr/bin/arca --version
+/usr/bin/youki --version
+```
 
 ## Development
 

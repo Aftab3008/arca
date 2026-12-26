@@ -129,6 +129,57 @@ fn check_store(store: &Path, image: &Image, reference: &str) -> Vec<u8> {
 }
 
 #[test]
+fn pull_and_run_discover_credentials_and_explain_access_denials() {
+    let image = Image::new(OCI, LAYER.len());
+    let registry = TestRegistry::start(image.routes("test"), true);
+    let reference = registry.reference("test");
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let acquire = |action: &str| {
+        let mut command = arca(root);
+        command.args([action, "--plain-http", &reference]);
+        run(command)
+    };
+    let write_auth = |file: &str, credentials: &str| {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let auth = json!({"auths": {(registry.address.to_string()): {"auth": credentials}}});
+        fs::write(path, auth.to_string()).unwrap();
+    };
+
+    let anonymous = acquire("run");
+    assert!(!anonymous.status.success());
+    let log = String::from_utf8(anonymous.stderr).unwrap();
+    assert!(log.contains(&reference), "{log}");
+    assert!(log.contains("anonymous access denied"), "{log}");
+    assert!(log.contains("may not exist"), "{log}");
+    assert!(!log.contains("authentication failed"));
+
+    // A rejected higher-priority credential must not trigger a retry with another identity.
+    write_auth(".docker/config.json", BASIC_CREDENTIALS);
+    write_auth("runtime/containers/auth.json", "cHVsbDp3cm9uZw==");
+    let rejected = acquire("pull");
+    assert!(!rejected.status.success());
+    let log = String::from_utf8(rejected.stderr).unwrap();
+    assert!(
+        log.contains("access denied with configured credentials"),
+        "{log}"
+    );
+    assert!(!log.contains("cHVsbDp3cm9uZw=="));
+    assert!(!log.contains("wrong"));
+    assert!(!root.join("data/arca/images/index.json").exists());
+
+    fs::remove_file(root.join("runtime/containers/auth.json")).unwrap();
+    let docker = acquire("run");
+    assert!(docker.status.success(), "{docker:?}");
+    fs::remove_file(root.join(".docker/config.json")).unwrap();
+    write_auth("runtime/containers/auth.json", BASIC_CREDENTIALS);
+    let podman = acquire("pull");
+    assert!(podman.status.success(), "{podman:?}");
+    check_store(&root.join("data/arca/images"), &image, &reference);
+}
+
+#[test]
 fn run_acquires_with_registry_options_and_respects_pull_policy() {
     let image = Image::new(OCI, LAYER.len());
     let registry = TestRegistry::start(image.routes("test"), true);
@@ -225,6 +276,10 @@ fn native_pull_with_an_empty_path() {
     let failed = run(pull(root, &registry.reference("missing")));
     assert!(!failed.status.success());
     assert_eq!(failed.stdout, b"");
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("arca: failed to fetch manifest:"));
+    let log = String::from_utf8_lossy(&failed.stderr);
+    assert!(log.contains("arca: failed to fetch manifest:"));
+    assert!(log.contains(&registry.reference("missing")), "{log}");
+    assert!(log.contains("not found"), "{log}");
+    assert!(!log.contains("access denied"));
     assert_eq!(check_store(&store, &image, &reference), index);
 }
